@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0f1420">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>TsunagaRadar</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182033; --panel2: #1f2a42; --line: #2c3a58;
+    --text: #e9eef8; --sub: #9aa8c4; --accent: #ffb547; --fav: #ff7a59; --disc: #4fd1c5; --warn: #f6e05e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 15px; }
+  header { position: sticky; top: 0; z-index: 5; background: rgba(15,20,32,.95); backdrop-filter: blur(8px);
+    padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  header h1 span { color: var(--accent); }
+  header .upd { margin-left: auto; font-size: 11px; color: var(--sub); text-align: right; }
+  main { padding: 12px 14px calc(env(safe-area-inset-bottom) + 90px); max-width: 860px; margin: 0 auto; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: flex; background: rgba(24,32,51,.97);
+    border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; background: none; border: 0; color: var(--sub); padding: 9px 0 8px; font-size: 11px; }
+  nav button b { display: block; font-size: 20px; font-weight: normal; margin-bottom: 1px; }
+  nav button.on { color: var(--accent); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .chip { border: 1px solid var(--line); background: var(--panel); color: var(--sub); border-radius: 99px;
+    padding: 5px 12px; font-size: 13px; }
+  .chip.on { background: var(--accent); color: #1a1205; border-color: var(--accent); font-weight: 600; }
+  h2 { font-size: 14px; color: var(--sub); margin: 18px 2px 8px; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-bottom: 8px; }
+  .card.fav { border-left: 4px solid var(--fav); }
+  .card.discover { border-left: 4px solid var(--disc); }
+  .meta { font-size: 12px; color: var(--sub); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .badge { font-size: 11px; border-radius: 5px; padding: 1px 6px; background: var(--panel2); color: var(--sub); }
+  .badge.ai { background: #4a3f12; color: var(--warn); }
+  .badge.af { background: #2d2346; color: #c4a8ff; }
+  .title { font-weight: 600; margin: 4px 0 6px; line-height: 1.4; }
+  .title a { color: var(--text); text-decoration: none; }
+  .people { display: flex; flex-wrap: wrap; gap: 5px; }
+  .p { font-size: 12px; border-radius: 6px; padding: 2px 7px; }
+  .p.f { background: rgba(255,122,89,.18); color: #ffb3a1; }
+  .p.d { background: rgba(79,209,197,.14); color: #8ee9df; }
+  .p.h { background: rgba(255,181,71,.15); color: var(--accent); }
+  .via { font-size: 11px; color: var(--sub); margin-top: 5px; line-height: 1.5; }
+  .sum { font-size: 12px; color: var(--sub); margin-top: 5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .empty { color: var(--sub); text-align: center; padding: 30px 10px; line-height: 1.7; }
+  label { display: block; font-size: 13px; color: var(--sub); margin: 14px 0 5px; }
+  input, textarea, select { width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px; font-size: 16px; font-family: inherit; }
+  textarea { min-height: 220px; line-height: 1.6; }
+  .btn { display: inline-block; background: var(--accent); color: #1a1205; border: 0; border-radius: 10px;
+    padding: 11px 18px; font-size: 15px; font-weight: 700; margin-top: 14px; }
+  .btn.sub { background: var(--panel2); color: var(--text); font-weight: 500; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .help { font-size: 12px; color: var(--sub); line-height: 1.7; }
+  .msg { padding: 10px 12px; border-radius: 9px; margin: 10px 0; font-size: 13px; line-height: 1.6; background: var(--panel2); }
+  .msg.err { background: #4a1d24; color: #ffc2c9; }
+  .msg.ok { background: #183b2f; color: #a7f3d0; }
+  .setup { max-width: 460px; margin: 30px auto; }
+  #graph { width: 100%; height: 62vh; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; touch-action: none; }
+  #graph text { font-size: 11px; fill: var(--text); pointer-events: none; paint-order: stroke; stroke: #0f1420; stroke-width: 3px; }
+  .person { display: flex; justify-content: space-between; gap: 10px; }
+  .score { color: var(--accent); font-size: 12px; white-space: nowrap; }
+  details summary { cursor: pointer; color: var(--sub); font-size: 13px; }
+  pre { white-space: pre-wrap; font-size: 11px; color: var(--sub); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tsunaga<span>Radar</span></h1>
+  <div class="upd" id="upd"></div>
+</header>
+<main id="main"></main>
+<nav id="nav" class="hidden">
+  <button data-v="recs"><b>📺</b>おすすめ</button>
+  <button data-v="news"><b>📰</b>ニュース</button>
+  <button data-v="net"><b>🕸</b>つながり</button>
+  <button data-v="favs"><b>⭐</b>好きな人</button>
+  <button data-v="settings"><b>⚙</b>設定</button>
+</nav>
+
+<script>
+"use strict";
+const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
+const LS = { pass: "tr_pass", token: "tr_token" };
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const lsGet = (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+const lsSet = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
+
+// ---------- 暗号（scripts/crypto.mjs と同じ形式） ----------
+const ITER = 210000;
+const b64 = (buf) => { let s = ""; new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b))); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function deriveKey(pass, salt) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function encryptJSON(obj, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await deriveKey(pass, salt), new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct) });
+}
+async function decryptJSON(text, pass) {
+  const o = JSON.parse(text);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(o.iv) }, await deriveKey(pass, unb64(o.salt)), unb64(o.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+// ---------- GitHub ----------
+const api = (path) => `https://api.github.com/repos/${OWNER}/${REPO}${path}`;
+function ghHeaders(extra = {}) {
+  const h = { Accept: "application/vnd.github+json", ...extra };
+  const t = lsGet(LS.token); if (t) h.Authorization = "Bearer " + t;
+  return h;
+}
+// 暗号化ファイルを読む。トークンがあればAPIから（常に最新）、なければ公開ページから
+async function readFile(path) {
+  if (lsGet(LS.token)) {
+    const r = await fetch(api(`/contents/${path}?ref=${BRANCH}&t=${Date.now()}`), { headers: ghHeaders({ Accept: "application/vnd.github.raw" }), cache: "no-store" });
+    if (r.status === 404) return null;
+    if (r.status === 401) throw new Error("GitHubトークンが無効です（設定から入れ直してください）");
+    if (r.ok) return r.text();
+  }
+  const r = await fetch(`${path}?t=${Date.now()}`, { cache: "no-store" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${path} を読めません (${r.status})`);
+  return r.text();
+}
+async function writeFile(path, content, message) {
+  let sha;
+  const g = await fetch(api(`/contents/${path}?ref=${BRANCH}&t=${Date.now()}`), { headers: ghHeaders(), cache: "no-store" });
+  if (g.ok) sha = (await g.json()).sha;
+  const r = await fetch(api(`/contents/${path}`), {
+    method: "PUT", headers: ghHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ message, content: btoa(content), branch: BRANCH, ...(sha ? { sha } : {}) }),
+  });
+  if (!r.ok) throw new Error(`保存できませんでした (${r.status}) ${(await r.json().catch(() => ({}))).message || ""}`);
+}
+async function runUpdate() {
+  const r = await fetch(api(`/actions/workflows/update.yml/dispatches`), {
+    method: "POST", headers: ghHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ ref: BRANCH }),
+  });
+  if (!r.ok) throw new Error(`更新を開始できませんでした (${r.status})`);
+}
+async function lastRun() {
+  if (!lsGet(LS.token)) return null;
+  const r = await fetch(api(`/actions/runs?per_page=1&t=${Date.now()}`), { headers: ghHeaders(), cache: "no-store" });
+  if (!r.ok) return null;
+  return (await r.json()).workflow_runs?.[0] || null;
+}
+
+// ---------- 状態 ----------
+const S = { view: "recs", data: null, favs: null, f1: "all", f2: "all", nf: "all", netFocus: "", msg: "" };
+
+const WD = "日月火水木金土";
+function jst(d) { return new Date(new Date(d).getTime() + 9 * 3600e3); }
+function dayKey(iso) { return jst(iso).toISOString().slice(0, 10); }
+function dayLabel(key) {
+  const today = jst(Date.now()).toISOString().slice(0, 10);
+  const tmr = jst(Date.now() + 86400e3).toISOString().slice(0, 10);
+  const d = new Date(key + "T00:00:00Z");
+  const base = `${d.getUTCMonth() + 1}/${d.getUTCDate()}（${WD[d.getUTCDay()]}）`;
+  return key === today ? `今日 ${base}` : key === tmr ? `明日 ${base}` : base;
+}
+function hhmm(iso) { const d = jst(iso); return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`; }
+function ago(iso) {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (m < 60) return `${m}分前`; if (m < 1440) return `${Math.round(m / 60)}時間前`; return `${Math.round(m / 1440)}日前`;
+}
+
+// ---------- 表示 ----------
+function render() {
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.view));
+  const d = S.data;
+  $("#upd").innerHTML = d ? `更新: ${esc(dayLabel(dayKey(d.generatedAt)))} ${hhmm(d.generatedAt)}` : "";
+  const v = { recs: viewRecs, news: viewNews, net: viewNet, favs: viewFavs, settings: viewSettings }[S.view];
+  $("#main").innerHTML = (S.msg ? S.msg : "") + v();
+  if (S.view === "net") drawGraph();
+}
+
+function peopleHTML(item) {
+  const ps = (item.people || []).map((p) => `<span class="p ${p.fav ? "f" : "d"}">${p.fav ? "★" : ""}${esc(p.name)}</span>`);
+  const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(h)}</span>`);
+  const via = (item.people || []).filter((p) => !p.fav && p.via?.length).slice(0, 3).map((p) =>
+    `${esc(p.name)} ← ${p.via.map((v) => `${esc(v.fav)}（${esc(v.relation || "つながり")}${v.confirmed ? "" : "・要確認"}）`).join("、")}`);
+  return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}`;
+}
+
+function progCard(p) {
+  const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
+  const badges = [
+    `<span class="badge">${esc(p.platform)}</span>`,
+    p.source === "radiko-areafree" ? `<span class="badge af">要プレミアム</span>` : "",
+    p.aiFound ? `<span class="badge ai">AI検索・要確認</span>` : "",
+  ].join("");
+  const t = p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title);
+  return `<div class="card ${p.kind}">
+    <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
+    <div class="title">${t}</div>${peopleHTML(p)}
+    ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}</div>`;
+}
+
+function chips(name, cur, opts) {
+  return `<div class="chips">${opts.map(([v, l]) => `<button class="chip ${cur === v ? "on" : ""}" data-chip="${name}" data-val="${v}">${l}</button>`).join("")}</div>`;
+}
+
+function noData() {
+  if (!S.favs || !S.favs.favorites?.length) return `<div class="empty">まだ好きな人が登録されていません。<br>「⭐好きな人」から登録してください。</div>`;
+  return `<div class="empty">まだおすすめがありません。<br>初回の更新には10〜20分ほどかかります。<br>「⚙設定」で進み具合を確認できます。</div>`;
+}
+
+function viewRecs() {
+  const d = S.data; if (!d) return noData();
+  const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
+  let list = d.programs.filter((p) => (S.f1 === "all" || p.kind === S.f1) && (S.f2 === "all" || cat(p) === S.f2));
+  let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
+        + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"]]);
+  if (!list.length) return h + `<div class="empty">この条件の番組はありません</div>`;
+  const timed = list.filter((p) => p.start).sort((a, b) => a.start.localeCompare(b.start));
+  const untimed = list.filter((p) => !p.start).sort((a, b) => b.score - a.score);
+  const groups = {};
+  for (const p of timed) (groups[dayKey(p.start)] ||= []).push(p);
+  for (const k of Object.keys(groups).sort()) {
+    if (k < dayKey(Date.now())) continue;
+    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map(progCard).join("");
+  }
+  if (untimed.length) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map(progCard).join("");
+  return h;
+}
+
+function viewNews() {
+  const d = S.data; if (!d) return noData();
+  const list = d.news.filter((n) => S.nf === "all" || n.kind === S.nf);
+  let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]]);
+  if (!list.length) return h + `<div class="empty">ニュースはありません</div>`;
+  return h + list.map((n) => `<div class="card ${n.kind}">
+    <div class="meta">${n.time ? `<span>${ago(n.time)}</span>` : ""}<span>${esc(n.source)}</span></div>
+    <div class="title"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title.replace(/\s-\s[^-]+$/, ""))}</a></div>
+    ${peopleHTML(n)}</div>`).join("");
+}
+
+function viewNet() {
+  const d = S.data; if (!d) return noData();
+  const favs = d.people.filter((p) => p.isFav);
+  let h = `<select id="netFocus"><option value="">全体（複数の好きな人とつながる人を中心に）</option>${favs.map((f) => `<option ${S.netFocus === f.name ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>
+    <div class="help" style="margin:6px 2px">●オレンジ＝好きな人　●緑＝つながりのある人（太い線＝2つのAIが一致、点線＝片方だけ・要確認）</div>
+    <svg id="graph"></svg>`;
+  if (S.netFocus) {
+    const f = favs.find((x) => x.name === S.netFocus);
+    if (f) h += `<div class="card fav"><div class="title">${esc(f.name)}</div><div class="help">${esc(f.description || "")}${f.aliases?.length ? `<br>別名・メンバー: ${esc(f.aliases.join("、"))}` : ""}</div></div>`;
+    const rel = d.people.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus));
+    h += `<h2>${esc(S.netFocus)} とつながる人</h2>` + rel.map((p) => personCard(p, S.netFocus)).join("");
+  } else {
+    h += `<h2>注目の人（あなたの好きな人と深くつながる人）</h2>` + d.people.filter((p) => !p.isFav).slice(0, 40).map((p) => personCard(p)).join("");
+  }
+  return h;
+}
+function personCard(p, only) {
+  const links = p.links.filter((l) => !only || l.fav === only);
+  return `<div class="card discover"><div class="person"><div class="title" style="margin:0">${esc(p.name)}</div><div class="score">関連度 ${p.score}</div></div>
+    <div class="via">${links.map((l) => `${esc(l.fav)}：${esc(l.relation || "つながり")}${l.confirmed ? "" : "（要確認）"}`).join("<br>")}</div></div>`;
+}
+
+// 簡易な力学レイアウトで相関図を描く
+function drawGraph() {
+  const svg = $("#graph"); if (!svg || !S.data) return;
+  const W = svg.clientWidth || 360, H = svg.clientHeight || 480;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const all = S.data.people;
+  let nodes, edges = [];
+  if (S.netFocus) {
+    nodes = [all.find((p) => p.name === S.netFocus), ...all.filter((p) => p.links.some((l) => l.fav === S.netFocus))].filter(Boolean);
+  } else {
+    const bridges = all.filter((p) => !p.isFav && new Set(p.links.map((l) => l.fav)).size >= 2).slice(0, 35);
+    nodes = [...all.filter((p) => p.isFav), ...bridges];
+  }
+  const id = new Map(nodes.map((n, i) => [n.name, i]));
+  nodes = nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i) * W * 0.3 * Math.random(), y: H / 2 + Math.sin(i) * H * 0.3 * Math.random(), vx: 0, vy: 0 }));
+  nodes.forEach((n, i) => n.links.forEach((l) => { if (id.has(l.fav) && id.get(l.fav) !== i) edges.push({ a: i, b: id.get(l.fav), w: l.strength, c: l.confirmed }); }));
+  const k = Math.sqrt((W * H) / Math.max(nodes.length, 1)) * 0.8;
+  for (let it = 0; it < 350; it++) {
+    const t = 1 - it / 350;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y; const d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2);
+      const f = (k * k) / d2 * 0.6; dx /= d; dy /= d; a.vx += dx * f * d; a.vy += dy * f * d; b.vx -= dx * f * d; b.vy -= dy * f * d;
+    }
+    for (const e of edges) {
+      const a = nodes[e.a], b = nodes[e.b]; const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+      const f = (d * d) / k * 0.02 * e.w; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+    }
+    for (const n of nodes) {
+      n.vx += (W / 2 - n.x) * 0.03; n.vy += (H / 2 - n.y) * 0.03;
+      const sp = Math.sqrt(n.vx * n.vx + n.vy * n.vy) || 1, lim = 12 * t + 0.5;
+      n.x += n.vx / sp * Math.min(sp, lim); n.y += n.vy / sp * Math.min(sp, lim);
+      n.x = Math.max(45, Math.min(W - 45, n.x)); n.y = Math.max(30, Math.min(H - 16, n.y)); n.vx *= 0.5; n.vy *= 0.5;
+    }
+  }
+  let s = "";
+  for (const e of edges) {
+    const a = nodes[e.a], b = nodes[e.b];
+    s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${e.c ? "#5b7bb5" : "#3a4a6e"}" stroke-width="${e.c ? 1 + e.w * 0.6 : 1}" ${e.c ? "" : 'stroke-dasharray="3 3"'}/>`;
+  }
+  for (const n of nodes) {
+    const r = n.isFav ? 8 : 4 + Math.min(n.score, 9) * 0.4;
+    s += `<g data-name="${esc(n.name)}"><circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${n.isFav ? "#ff7a59" : "#4fd1c5"}"/><text x="${n.x}" y="${n.y - r - 3}" text-anchor="middle">${esc(n.name)}</text></g>`;
+  }
+  svg.innerHTML = s;
+}
+
+function viewFavs() {
+  const f = S.favs || { favorites: [], hobbies: [] };
+  const ro = !lsGet(LS.token);
+  return `<div class="help">1行に1人（コンビ・グループ名もOK）。趣味・好きなジャンルは番組名やニュースの言葉と照らし合わせます。</div>
+    <label>好きな芸能人・スポーツ選手</label>
+    <textarea id="favList" ${ro ? "readonly" : ""} placeholder="例）伊集院光">${esc(f.favorites.join("\n"))}</textarea>
+    <label>趣味・好きなジャンル（任意）</label>
+    <textarea id="hobList" style="min-height:110px" ${ro ? "readonly" : ""} placeholder="例）落語&#10;プロレス">${esc((f.hobbies || []).join("\n"))}</textarea>
+    ${ro ? `<div class="msg">編集するには「⚙設定」でGitHubトークンを入れてください。</div>` : `<button class="btn" id="saveFavs">保存して更新する</button>
+    <div class="help" style="margin-top:8px">保存すると合言葉で暗号化してGitHubに保存し、更新を始めます（新しく追加した人のつながり作りを含めて10分前後）。</div>`}`;
+}
+
+function viewSettings() {
+  return `<div id="runInfo" class="msg">更新の状況を確認中…</div>
+    <div class="row"><button class="btn" id="runNow" ${lsGet(LS.token) ? "" : "disabled"}>今すぐ更新</button><button class="btn sub" id="reload">再読み込み</button></div>
+    <label>合言葉</label><input id="sPass" type="password" value="${esc(lsGet(LS.pass))}">
+    <label>GitHubトークン（編集・更新ボタン用）</label><input id="sToken" type="password" value="${esc(lsGet(LS.token))}" placeholder="github_pat_...">
+    <div class="row"><button class="btn sub" id="saveSet">保存</button><button class="btn sub" id="logout">この端末から消す</button></div>
+    ${S.data?.log?.length ? `<details style="margin-top:20px"><summary>前回の更新ログ</summary><pre>${esc(S.data.log.join("\n"))}</pre></details>` : ""}
+    <div class="help" style="margin-top:20px">リポジトリ: <a style="color:var(--accent)" href="https://github.com/${OWNER}/${REPO}" target="_blank">${OWNER}/${REPO}</a></div>`;
+}
+
+async function refreshRunInfo() {
+  const el = $("#runInfo"); if (!el) return;
+  if (!lsGet(LS.token)) { el.textContent = "トークン未設定のため、更新状況は表示できません"; return; }
+  const r = await lastRun();
+  if (!r) { el.textContent = "まだ更新は実行されていません"; return; }
+  const st = { queued: "待機中", in_progress: "実行中", completed: r.conclusion === "success" ? "成功" : "失敗" }[r.status] || r.status;
+  el.className = "msg" + (r.status === "completed" && r.conclusion !== "success" ? " err" : "");
+  el.innerHTML = `前回の更新: ${esc(st)}（${ago(r.created_at)}に開始）${r.status !== "completed" ? "<br>終わると自動で再読み込みします" : ""}`;
+  if (r.status !== "completed") { clearTimeout(S.poll); S.poll = setTimeout(async () => { const n = await lastRun(); if (n && n.status === "completed") { await load(); render(); } else refreshRunInfo(); }, 15000); }
+}
+
+// ---------- 操作 ----------
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("button, g[data-name]"); if (!t) return;
+  if (t.dataset.v) { S.view = t.dataset.v; S.msg = ""; render(); if (S.view === "settings") refreshRunInfo(); window.scrollTo(0, 0); return; }
+  if (t.dataset.chip) { S[t.dataset.chip] = t.dataset.val; render(); return; }
+  if (t.dataset.name) { if (S.data.people.find((p) => p.name === t.dataset.name)?.isFav) { S.netFocus = t.dataset.name; render(); } return; }
+  try {
+    if (t.id === "saveFavs") {
+      const lines = (s) => [...new Set(s.split(/\n|、|,/).map((x) => x.trim()).filter(Boolean))];
+      const obj = { favorites: lines($("#favList").value), hobbies: lines($("#hobList").value), updatedAt: new Date().toISOString() };
+      t.disabled = true; t.textContent = "保存中…";
+      await writeFile("data/favorites.enc", await encryptJSON(obj, lsGet(LS.pass)), "好きな人リストを更新");
+      S.favs = obj;
+      await runUpdate();
+      S.msg = `<div class="msg ok">保存しました。更新を始めました（「⚙設定」で進み具合を確認できます）</div>`;
+      render();
+    }
+    if (t.id === "runNow") { await runUpdate(); S.msg = `<div class="msg ok">更新を始めました</div>`; render(); setTimeout(refreshRunInfo, 4000); }
+    if (t.id === "reload") { await load(); S.msg = ""; render(); refreshRunInfo(); }
+    if (t.id === "saveSet") { lsSet(LS.pass, $("#sPass").value); lsSet(LS.token, $("#sToken").value.trim()); await boot(); }
+    if (t.id === "logout") { if (confirm("この端末から合言葉とトークンを消しますか？")) { lsSet(LS.pass, ""); lsSet(LS.token, ""); location.reload(); } }
+    if (t.id === "setupGo") {
+      lsSet(LS.pass, $("#suPass").value); lsSet(LS.token, $("#suToken").value.trim());
+      await boot();
+    }
+  } catch (err) {
+    S.msg = `<div class="msg err">${esc(err.message)}</div>`; render();
+  }
+});
+document.addEventListener("change", (e) => { if (e.target.id === "netFocus") { S.netFocus = e.target.value; render(); } });
+
+async function load() {
+  const pass = lsGet(LS.pass);
+  const [fTxt, rTxt] = await Promise.all([readFile("data/favorites.enc"), readFile("data/results.enc")]);
+  try {
+    S.favs = fTxt ? await decryptJSON(fTxt, pass) : null;
+    S.data = rTxt ? await decryptJSON(rTxt, pass) : null;
+  } catch { throw new Error("合言葉が違うようです"); }
+}
+
+function setup(err) {
+  $("#nav").classList.add("hidden");
+  $("#main").innerHTML = `<div class="setup">
+    <p class="help">この端末で最初の1回だけ入力してください。入力した内容はこの端末の中だけに保存されます。</p>
+    ${err ? `<div class="msg err">${esc(err)}</div>` : ""}
+    <label>合言葉</label><input id="suPass" type="password" value="${esc(lsGet(LS.pass))}" autocomplete="current-password">
+    <div class="help">GitHubのSecret「PASSPHRASE」と同じもの</div>
+    <label>GitHubトークン（見るだけなら空欄でもOK）</label><input id="suToken" type="password" value="${esc(lsGet(LS.token))}" placeholder="github_pat_...">
+    <button class="btn" id="setupGo">はじめる</button></div>`;
+}
+
+async function boot() {
+  if (!lsGet(LS.pass)) return setup();
+  $("#main").innerHTML = `<div class="empty">読み込み中…</div>`;
+  try { await load(); }
+  catch (e) { return setup(e.message); }
+  $("#nav").classList.remove("hidden");
+  if (!S.favs) S.view = "favs";
+  S.msg = "";
+  render();
+}
+boot();
+</script>
+</body>
+</html>
