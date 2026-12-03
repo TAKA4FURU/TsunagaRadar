@@ -13,6 +13,10 @@ const CLAUDE_MODEL = env.CLAUDE_MODEL || "claude-haiku-5-5";
 const NETWORK_MAX_AGE_DAYS = 30;
 const DAYS = 7;
 const UA = "Mozilla/5.0 (TsunagaRadar; personal use)";
+const T0 = Date.now();
+const NETWORK_DEADLINE = T0 + 15 * 60e3; // つながり作りはここまで（残りは次回に続きから）
+const TOTAL_DEADLINE = T0 + 30 * 60e3;   // 全体の目安
+const late = (t) => Date.now() > t;
 
 const log = [];
 const note = (msg) => { console.log(msg); log.push(msg); };
@@ -50,24 +54,37 @@ async function fetchText(url, opts = {}, tries = 2) {
 
 // ---------------- AI ----------------
 let geminiLast = 0;
+let geminiFails = 0;          // 連続失敗の回数
+let geminiOff = false;        // 失敗が続いたら、この回はGeminiを使わない
+const GEMINI_MODELS = [...new Set([GEMINI_MODEL, "gemini-3.1-flash", "gemini-2.5-flash"])];
 async function gemini(prompt, { search = false, json = false } = {}) {
-  if (!GEMINI_KEY) return null;
-  const wait = 4500 - (Date.now() - geminiLast); // 無料枠の回数制限に配慮
-  if (wait > 0) await sleep(wait);
-  geminiLast = Date.now();
+  if (!GEMINI_KEY || geminiOff) return null;
   const body = { contents: [{ role: "user", parts: [{ text: prompt }] }] };
   if (search) body.tools = [{ google_search: {} }];
   else if (json) body.generationConfig = { responseMimeType: "application/json" };
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
-  for (let i = 0; i < 3; i++) {
-    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
-    if (res.status === 429 || res.status >= 500) { await sleep(20000 * (i + 1)); continue; }
-    const j = await res.json();
-    if (!res.ok) throw new Error(`Gemini: ${j.error?.message || res.status}`);
-    const parts = j.candidates?.[0]?.content?.parts || [];
-    return parts.map((p) => p.text || "").join("");
+  let lastErr = "";
+  for (const model of GEMINI_MODELS) {
+    for (let i = 0; i < 2; i++) {
+      const wait = 4500 - (Date.now() - geminiLast); // 無料枠の回数制限に配慮
+      if (wait > 0) await sleep(wait);
+      geminiLast = Date.now();
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
+        const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok) {
+          geminiFails = 0;
+          return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        }
+        lastErr = `${model} HTTP ${res.status} ${(j.error?.message || "").slice(0, 160)}`;
+        if (res.status === 404 || res.status === 400) break; // このモデルは使えない → 次のモデルへ
+        if (res.status === 429 && /quota|limit/i.test(j.error?.message || "")) break; // 回数上限 → 次のモデルへ
+      } catch (e) { lastErr = `${model} ${e.message}`; }
+      await sleep(8000);
+    }
   }
-  throw new Error("Gemini: 混雑のため応答なし");
+  if (++geminiFails >= 3) { geminiOff = true; note(`Geminiが続けて失敗したので、今回はGeminiを使わずに進めます（最後のエラー: ${lastErr}）`); }
+  throw new Error(`Gemini: ${lastErr}`);
 }
 
 async function claude(prompt) {
@@ -98,7 +115,9 @@ const networkPrompt = (name, hint) => `あなたは日本の芸能・お笑い�
 
 async function buildNetworkCache(favorites, hints, cache) {
   const now = Date.now();
+  let skipped = 0;
   for (const fav of favorites) {
+    if (late(NETWORK_DEADLINE)) { skipped++; continue; }
     const c = cache[fav] || {};
     const hint = hints[fav] || "";
     const fresh = c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3 && (c.hint || "") === hint;
@@ -117,7 +136,9 @@ async function buildNetworkCache(favorites, hints, cache) {
     if (ge.status === "fulfilled" && ge.value) next.gemini = extractJSON(ge.value) || c.gemini;
     else if (ge.status === "rejected") note(`  Gemini失敗: ${ge.reason.message}`);
     cache[fav] = next;
+    await writeEnc("data/network.enc", cache); // 1人ずつ保存（途中で止まっても続きからできる）
   }
+  if (skipped) note(`時間の都合で ${skipped}人分のつながり作りは次回に回しました`);
   // 好きな人リストから消えた人のキャッシュは削除
   for (const k of Object.keys(cache)) if (!favorites.includes(k)) delete cache[k];
   return cache;
@@ -134,6 +155,7 @@ async function fetchRadiko() {
   let fail = 0;
   const worker = async () => {
     while (jobs.length) {
+      if (late(TOTAL_DEADLINE - 10 * 60e3) || (fail >= 10 && !progs.length)) { jobs.length = 0; note("radiko: 時間切れか接続できないため途中で終了"); break; }
       const [area, ymd] = jobs.shift();
       try {
         const xml = await fetchText(`https://radiko.jp/v3/program/date/${ymd}/${area}.xml`);
@@ -230,6 +252,7 @@ async function fetchByAISearch(names) {
   const progs = [];
   const today = jstDate(0), last = jstDate(DAYS - 1);
   for (let i = 0; i < names.length; i += 5) {
+    if (late(TOTAL_DEADLINE - 2 * 60e3)) break;
     const batch = names.slice(i, i + 5);
     const prompt = `今日は${today}（日本時間）です。Google検索で調べて、${today}〜${last}に放送・配信される番組のうち、次の人物が出演するものを探してください: ${batch.join("、")}
 
@@ -310,7 +333,11 @@ async function main() {
   const related = people.filter((p) => !p.isFav);
   const topRelated = related.slice(0, 15).map((p) => p.name);
 
-  const [radiko, nhk, tver, ai] = [await fetchRadiko(), await fetchNHK(), await fetchTVer([...favorites, ...related.slice(0, 10).map((p) => p.name)]), await fetchByAISearch([...favorites, ...related.slice(0, 10).map((p) => p.name)])];
+  const searchNames = [...favorites, ...related.slice(0, 10).map((p) => p.name)];
+  const radiko = await fetchRadiko();
+  const nhk = await fetchNHK();
+  const tver = late(TOTAL_DEADLINE - 6 * 60e3) ? [] : await fetchTVer(searchNames);
+  const ai = late(TOTAL_DEADLINE - 4 * 60e3) ? (note("時間の都合でAI番組検索は省略"), []) : await fetchByAISearch(searchNames);
 
   const programs = [];
   const seen = new Set();
