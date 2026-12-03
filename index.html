@@ -199,7 +199,7 @@ function peopleHTML(item) {
   const ps = (item.people || []).map((p) => `<span class="p ${p.fav ? "f" : "d"}">${p.fav ? "★" : ""}${esc(p.name)}</span>`);
   const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(h)}</span>`);
   const via = (item.people || []).filter((p) => !p.fav && p.via?.length).slice(0, 3).map((p) =>
-    `${esc(p.name)} ← ${p.via.map((v) => `${esc(v.fav)}（${esc(v.relation || "つながり")}${v.confirmed ? "" : "・要確認"}）`).join("、")}`);
+    `${esc(p.name)} ← ${p.via.map(viaText).join("、")}`);
   return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}`;
 }
 
@@ -236,6 +236,10 @@ function groupPrograms(list) {
   return groups;
 }
 
+function viaText(v) {
+  const rel = `${v.category ? `<b>${esc(v.category)}</b> ` : ""}${esc(v.relation || "つながり")}${v.confirmed ? "" : "・要確認"}`;
+  return v.hop === 2 ? `${esc(v.from)}（${rel}）← ${esc(v.fav)}` : `${esc(v.fav)}（${rel}）`;
+}
 function progCard(p) {
   const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
   const badges = [
@@ -297,22 +301,31 @@ function viewNet() {
   const d = S.data; if (!d) return noData();
   const favs = d.people.filter((p) => p.isFav);
   let h = `<select id="netFocus"><option value="">全体（複数の好きな人とつながる人を中心に）</option>${favs.map((f) => `<option ${S.netFocus === f.name ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>
-    <div class="help" style="margin:6px 2px">●オレンジ＝好きな人　●緑＝つながりのある人（太い線＝2つのAIが一致、点線＝片方だけ・要確認）</div>
+    <div class="help" style="margin:6px 2px">${S.netFocus ? "●オレンジ＝本人　●緑＝直接のつながり（1段目）　●青＝その先のつながり（2段目）" : "●オレンジ＝好きな人　●緑＝つながりのある人"}<br>太い線＝2つのAIが一致、点線＝片方だけ（要確認）。丸をタップするとその人を中心に表示</div>
     <svg id="graph"></svg>`;
   if (S.netFocus) {
     const f = favs.find((x) => x.name === S.netFocus);
     if (f) h += `<div class="card fav"><div class="title">${esc(f.name)}</div><div class="help">${esc(f.description || "")}${f.aliases?.length ? `<br>別名・メンバー: ${esc(f.aliases.join("、"))}` : ""}</div></div>`;
-    const rel = d.people.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus));
-    h += `<h2>${esc(S.netFocus)} とつながる人</h2>` + rel.map((p) => personCard(p, S.netFocus)).join("");
+    const hop1 = d.people.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus && (l.hop || 1) === 1));
+    const hop2 = d.people.filter((p) => !p.isFav && !hop1.includes(p) && p.links.some((l) => l.fav === S.netFocus && l.hop === 2));
+    const CAT = ["師弟", "血縁", "コンビ", "同期", "ライバル", "共演", "事務所", "交友"];
+    const catOf = (p) => p.links.find((l) => l.fav === S.netFocus && (l.hop || 1) === 1)?.category || "その他";
+    h += `<h2>直接のつながり（${hop1.length}人）</h2>`;
+    for (const c of [...CAT, "その他"]) {
+      const g = hop1.filter((p) => (CAT.includes(catOf(p)) ? catOf(p) : "その他") === c);
+      if (g.length) h += `<div class="help" style="margin:10px 2px 4px"><b>${esc(c)}</b></div>` + g.map((p) => personCard(p, S.netFocus, 1)).join("");
+    }
+    if (hop2.length) h += `<h2>その先のつながり（${hop2.length}人）</h2>` + hop2.slice(0, 60).map((p) => personCard(p, S.netFocus, 2)).join("");
   } else {
     h += `<h2>注目の人（あなたの好きな人と深くつながる人）</h2>` + d.people.filter((p) => !p.isFav).slice(0, 40).map((p) => personCard(p)).join("");
   }
   return h;
 }
-function personCard(p, only) {
-  const links = p.links.filter((l) => !only || l.fav === only);
+function personCard(p, only, hop) {
+  const links = p.links.filter((l) => (!only || l.fav === only) && (!hop || (l.hop || 1) === hop));
   return `<div class="card discover"><div class="person"><div class="title" style="margin:0">${esc(p.name)}</div><div class="score">関連度 ${p.score}</div></div>
-    <div class="via">${links.map((l) => `${esc(l.fav)}：${esc(l.relation || "つながり")}${l.confirmed ? "" : "（要確認）"}`).join("<br>")}</div></div>`;
+    ${p.description ? `<div class="help">${esc(p.description)}</div>` : ""}
+    <div class="via">${links.slice(0, 4).map((l) => viaText({ ...l, hop: l.hop || 1 })).join("<br>")}</div></div>`;
 }
 
 // 簡易な力学レイアウトで相関図を描く
@@ -323,16 +336,53 @@ function drawGraph() {
   const all = S.data.people;
   let nodes, edges = [];
   if (S.netFocus) {
-    nodes = [all.find((p) => p.name === S.netFocus), ...all.filter((p) => p.links.some((l) => l.fav === S.netFocus))].filter(Boolean);
+    const h1 = all.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus && (l.hop || 1) === 1)).slice(0, 24);
+    const h1n = new Set(h1.map((p) => p.name));
+    const h2 = all.filter((p) => !p.isFav && !h1n.has(p.name) && p.links.some((l) => l.fav === S.netFocus && l.hop === 2 && h1n.has(l.from))).slice(0, 26);
+    const me = all.find((p) => p.name === S.netFocus);
+    const otherFavs = all.filter((p) => p.isFav && p.name !== S.netFocus && (p.links.some((l) => l.fav === S.netFocus) || me?.links.some((l) => l.fav === p.name)));
+    nodes = [all.find((p) => p.name === S.netFocus), ...h1, ...otherFavs, ...h2].filter(Boolean);
+    nodes = nodes.map((n) => ({ ...n, _ring: n.name === S.netFocus ? 0 : h1n.has(n.name) || n.isFav ? 1 : 2 }));
   } else {
     const bridges = all.filter((p) => !p.isFav && new Set(p.links.map((l) => l.fav)).size >= 2).slice(0, 35);
     nodes = [...all.filter((p) => p.isFav), ...bridges];
   }
   const id = new Map(nodes.map((n, i) => [n.name, i]));
   nodes = nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i) * W * 0.3 * Math.random(), y: H / 2 + Math.sin(i) * H * 0.3 * Math.random(), vx: 0, vy: 0 }));
-  nodes.forEach((n, i) => n.links.forEach((l) => { if (id.has(l.fav) && id.get(l.fav) !== i) edges.push({ a: i, b: id.get(l.fav), w: l.strength, c: l.confirmed }); }));
+  const seenE = new Set();
+  nodes.forEach((n, i) => n.links.forEach((l) => {
+    if (S.netFocus && l.fav !== S.netFocus && n.name !== S.netFocus) return;
+    const t = l.from || l.fav;
+    if (!id.has(t) || id.get(t) === i) return;
+    const k = Math.min(i, id.get(t)) + "-" + Math.max(i, id.get(t));
+    if (seenE.has(k)) return; seenE.add(k);
+    edges.push({ a: i, b: id.get(t), w: l.strength, c: l.confirmed });
+  }));
+  if (S.netFocus) { // 本人を中心に、1段目は内側の円、2段目は親の外側に配置
+    const RX = W / 2 - 45, RY = H / 2 - 28;
+    const r1 = nodes.filter((n) => n._ring === 1), r2 = nodes.filter((n) => n._ring === 2);
+    const ang = new Map();
+    // 2段目の子が多い人ほど広い角度をもらう
+    const kids = (n) => r2.filter((c) => c.links.some((l) => l.fav === S.netFocus && l.from === n.name)).length;
+    const wsum = r1.reduce((a, n) => a + 1 + kids(n), 0) || 1;
+    let acc = -Math.PI / 2;
+    for (const n of r1) {
+      const span = (1 + kids(n)) / wsum * Math.PI * 2;
+      const a = acc + span / 2; acc += span; ang.set(n.name, [a, span]);
+      n.x = W / 2 + Math.cos(a) * RX * 0.5; n.y = H / 2 + Math.sin(a) * RY * 0.5;
+    }
+    const used = new Map();
+    for (const n of r2) {
+      const par = n.links.find((l) => l.fav === S.netFocus && l.hop === 2 && ang.has(l.from))?.from;
+      const [a0, span] = ang.get(par) || [0, 0.3];
+      const total = kids({ name: par }) || 1, j = used.get(par) || 0; used.set(par, j + 1);
+      const a = a0 - span / 2 + span * (j + 0.5) / total;
+      n.x = W / 2 + Math.cos(a) * RX * (j % 2 ? 0.86 : 0.97); n.y = H / 2 + Math.sin(a) * RY * (j % 2 ? 0.86 : 0.97);
+    }
+    const c = nodes.find((n) => n._ring === 0); if (c) { c.x = W / 2; c.y = H / 2; }
+  }
   const k = Math.sqrt((W * H) / Math.max(nodes.length, 1)) * 0.8;
-  for (let it = 0; it < 350; it++) {
+  for (let it = 0; it < (S.netFocus ? 0 : 350); it++) {
     const t = 1 - it / 350;
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y; const d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2);
@@ -343,7 +393,11 @@ function drawGraph() {
       const f = (d * d) / k * 0.02 * e.w; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
     }
     for (const n of nodes) {
-      n.vx += (W / 2 - n.x) * 0.03; n.vy += (H / 2 - n.y) * 0.03;
+      if (S.netFocus) { // 同心円からあまり離れないように
+        const R = Math.min(W, H) / 2 - 40, want = (n._ring ?? 2) * R / 2, dx = n.x - W / 2, dy = n.y - H / 2, d = Math.sqrt(dx * dx + dy * dy) || 1;
+        n.vx += dx / d * (want - d) * 0.3; n.vy += dy / d * (want - d) * 0.3;
+        if (n._ring === 0) { n.x = W / 2; n.y = H / 2; n.vx = n.vy = 0; continue; }
+      } else { n.vx += (W / 2 - n.x) * 0.03; n.vy += (H / 2 - n.y) * 0.03; }
       const sp = Math.sqrt(n.vx * n.vx + n.vy * n.vy) || 1, lim = 12 * t + 0.5;
       n.x += n.vx / sp * Math.min(sp, lim); n.y += n.vy / sp * Math.min(sp, lim);
       n.x = Math.max(45, Math.min(W - 45, n.x)); n.y = Math.max(30, Math.min(H - 16, n.y)); n.vx *= 0.5; n.vy *= 0.5;
@@ -355,8 +409,8 @@ function drawGraph() {
     s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${e.c ? "#5b7bb5" : "#3a4a6e"}" stroke-width="${e.c ? 1 + e.w * 0.6 : 1}" ${e.c ? "" : 'stroke-dasharray="3 3"'}/>`;
   }
   for (const n of nodes) {
-    const r = n.isFav ? 8 : 4 + Math.min(n.score, 9) * 0.4;
-    s += `<g data-name="${esc(n.name)}"><circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${n.isFav ? "#ff7a59" : "#4fd1c5"}"/><text x="${n.x}" y="${n.y - r - 3}" text-anchor="middle">${esc(n.name)}</text></g>`;
+    const r = n._ring === 0 ? 12 : n.isFav ? 8 : n._ring === 2 ? 4 : 4 + Math.min(n.score, 9) * 0.4;
+    s += `<g data-name="${esc(n.name)}"><circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${n.isFav ? "#ff7a59" : n._ring === 2 ? "#6ea8ff" : "#4fd1c5"}"/><text x="${n.x}" y="${n.y - r - 3}" text-anchor="middle">${esc(n.name)}</text></g>`;
   }
   svg.innerHTML = s;
 }

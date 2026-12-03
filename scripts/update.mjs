@@ -8,14 +8,14 @@ const PASS = env.PASSPHRASE;
 const GEMINI_KEY = env.GEMINI_API_KEY || "";
 const CLAUDE_KEY = env.ANTHROPIC_API_KEY || "";
 const NHK_KEY = env.NHK_API_KEY || "";
-const GEMINI_MODEL = env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+const GEMINI_MODEL = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const CLAUDE_MODEL = env.CLAUDE_MODEL || "claude-haiku-5-5";
 const NETWORK_MAX_AGE_DAYS = 30;
 const DAYS = 7;
 const UA = "Mozilla/5.0 (TsunagaRadar; personal use)";
 const T0 = Date.now();
-const NETWORK_DEADLINE = T0 + 15 * 60e3; // つながり作りはここまで（残りは次回に続きから）
-const TOTAL_DEADLINE = T0 + 30 * 60e3;   // 全体の目安
+const NETWORK_DEADLINE = T0 + 18 * 60e3; // つながり作りはここまで（残りは次回に続きから）
+const TOTAL_DEADLINE = T0 + 34 * 60e3;   // 全体の目安
 const late = (t) => Date.now() > t;
 
 const log = [];
@@ -56,8 +56,15 @@ async function fetchText(url, opts = {}, tries = 2) {
 let geminiLast = 0;
 let geminiFails = 0;          // 連続失敗の回数
 let geminiOff = false;        // 失敗が続いたら、この回はGeminiを使わない
-const GEMINI_MODELS = [...new Set([GEMINI_MODEL, "gemini-3.1-flash", "gemini-2.5-flash"])];
-async function gemini(prompt, { search = false, json = false } = {}) {
+const GEMINI_MODELS = [...new Set([GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"])];
+const geminiErrors = new Set();
+let geminiChain = Promise.resolve();
+function gemini(prompt, opts) { // 同時に呼ばれても1つずつ順番に送る
+  const p = geminiChain.then(() => geminiOnce(prompt, opts));
+  geminiChain = p.catch(() => {});
+  return p;
+}
+async function geminiOnce(prompt, { search = false, json = false } = {}) {
   if (!GEMINI_KEY || geminiOff) return null;
   const body = { contents: [{ role: "user", parts: [{ text: prompt }] }] };
   if (search) body.tools = [{ google_search: {} }];
@@ -77,13 +84,14 @@ async function gemini(prompt, { search = false, json = false } = {}) {
           return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
         }
         lastErr = `${model} HTTP ${res.status} ${(j.error?.message || "").slice(0, 160)}`;
+        geminiErrors.add(lastErr.slice(0, 120));
         if (res.status === 404 || res.status === 400) break; // このモデルは使えない → 次のモデルへ
         if (res.status === 429 && /quota|limit/i.test(j.error?.message || "")) break; // 回数上限 → 次のモデルへ
       } catch (e) { lastErr = `${model} ${e.message}`; }
       await sleep(8000);
     }
   }
-  if (++geminiFails >= 3) { geminiOff = true; note(`Geminiが続けて失敗したので、今回はGeminiを使わずに進めます（最後のエラー: ${lastErr}）`); }
+  if (++geminiFails >= 3) { geminiOff = true; note(`Geminiが続けて失敗したので、今回はGeminiを使わずに進めます。エラー: ${[...geminiErrors].join(" / ")}`); }
   throw new Error(`Gemini: ${lastErr}`);
 }
 
@@ -104,43 +112,88 @@ async function claude(prompt) {
   throw new Error("Claude: 混雑のため応答なし");
 }
 
-const networkPrompt = (name, hint) => `あなたは日本の芸能・お笑い・ラジオ・スポーツに詳しいリサーチャーです。
+const NET_VERSION = 2; // 質問内容を変えたら上げる（作り直しになる）
+const networkPrompt = (name, hint, count) => `あなたは日本の芸能・お笑い・落語・講談・ラジオ・スポーツ・プロレスに詳しいリサーチャーです。
 「${name}」${hint ? `（${hint}）` : ""}について調べ、次の形のJSONだけを返してください（説明文は不要）。
 
-{"kind":"個人 / コンビ・グループ / その他","description":"誰なのか20字以内（同名の人が複数いる場合は最も有名な人と、その旨）","members":["コンビ・グループの場合のメンバーの芸名"],"aliases":["よく使われる別名・旧芸名"],"related":[{"name":"人物名（芸名の正式表記）","relation":"どういう繋がりか15字以内（例: 長年のラジオ共演者）","strength":3}]}
+{"kind":"個人 / コンビ・グループ / その他","description":"誰なのか20字以内（同名の人が複数いる場合は最も有名な人と、その旨）","members":["コンビ・グループの場合のメンバーの芸名"],"aliases":["旧芸名・襲名前の名前・本名・愛称"],"related":[{"name":"人物名（現在の芸名・正式表記）","aliases":["旧芸名・襲名前の名前など"],"category":"師弟","relation":"どういう繋がりか15字以内","strength":3}]}
 
-- related には、共演・師弟・同じ番組や事務所・コンビ相手・ライバル・親しい交友など、繋がりが深い実在の人物（コンビ・グループ名も可）を15件。
-- strength は繋がりの深さ 1〜3（3が最も深い）。
-- 確信が持てない人物は入れないこと。架空の人物や推測は禁止。`;
+related には繋がりが深い実在の人物（コンビ・グループ名も可）を${count}件。本人が知られていなくても、少し調べればわかる関係を積極的に入れてください。次の観点を必ず全部確認すること:
+- 師弟: 師匠・弟子・兄弟弟子（落語や講談の一門、芸人やレスラーの師匠・付き人時代を含む）
+  例）伊集院光 → 三遊亭円楽（6代目、旧名 三遊亭楽太郎。伊集院は元弟子）
+- 血縁: 親・子・兄弟姉妹・配偶者・親戚
+- コンビ: 相方・元相方・グループのメンバー
+- 同期: 養成所・入門・デビューが同期
+- ライバル
+- 共演: 長年のレギュラー共演者・番組の相棒
+- 事務所: 同じ事務所の近い先輩後輩
+- 交友: よく知られた親しい友人
+category は「師弟 / 血縁 / コンビ / 同期 / ライバル / 共演 / 事務所 / 交友」のどれか1つ。
+strength は繋がりの深さ 1〜3（3が最も深い。師弟・血縁・コンビは基本3）。
+襲名などで名前が変わった人は、name に現在の名前、aliases に旧名を入れること。
+確信が持てない人物は入れないこと。架空の人物や推測は禁止。`;
 
+async function askNetwork(name, hint, count) {
+  const [cl, ge] = await Promise.allSettled([
+    CLAUDE_KEY ? claude(networkPrompt(name, hint, count)) : Promise.resolve(null),
+    GEMINI_KEY ? gemini(networkPrompt(name, hint, count), { json: true }) : Promise.resolve(null),
+  ]);
+  const out = {};
+  if (cl.status === "fulfilled" && cl.value) out.claude = extractJSON(cl.value);
+  else if (cl.status === "rejected") note(`  Claude失敗（${name}）: ${cl.reason.message}`);
+  if (ge.status === "fulfilled" && ge.value) out.gemini = extractJSON(ge.value);
+  else if (ge.status === "rejected" && !geminiOff) note(`  Gemini失敗（${name}）: ${ge.reason.message}`);
+  return out;
+}
+
+// cache = { version, nodes: { 名前: {claude, gemini, builtAt, hint, hop} } }
+// 1段目: 好きな人本人に聞く。2段目: 本人と特に深い人（各5人）にも聞いて、その先のつながりを作る
 async function buildNetworkCache(favorites, hints, cache) {
+  if (!cache || cache.version !== NET_VERSION) cache = { version: NET_VERSION, nodes: {} };
+  const nodes = cache.nodes;
   const now = Date.now();
-  let skipped = 0;
+  const isFresh = (c, hint) => c && c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3 && (c.hint || "") === (hint || "") && (c.claude || c.gemini);
+
+  const run = async (jobs, hop) => {
+    let skipped = 0, done = 0;
+    const queue = jobs.filter((j) => !isFresh(nodes[j.name], j.hint));
+    const worker = async () => {
+      while (queue.length) {
+        const j = queue.shift();
+        if (late(NETWORK_DEADLINE)) { skipped++; continue; }
+        const res = await askNetwork(j.name, j.hint, hop === 1 ? 20 : 12);
+        if (res.claude || res.gemini) nodes[j.name] = { ...res, builtAt: now, hint: j.hint || "", hop };
+        done++;
+        await writeEnc("data/network.enc", cache); // 1人ずつ保存（途中で止まっても続きからできる）
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    note(`つながり作り（${hop}段目）: ${done}人分を作成${skipped ? `、${skipped}人分は次回に` : ""}`);
+  };
+
+  await run(favorites.map((f) => ({ name: f, hint: hints[f] })), 1);
+
+  // 2段目の対象: 好きな人ごとに、つながりの深い人を上位5人
+  const favNorm = new Set(favorites.map(norm));
+  const seeds = new Map();
   for (const fav of favorites) {
-    if (late(NETWORK_DEADLINE)) { skipped++; continue; }
-    const c = cache[fav] || {};
-    const hint = hints[fav] || "";
-    const fresh = c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3 && (c.hint || "") === hint;
-    const needClaude = CLAUDE_KEY && (!c.claude || !fresh);
-    const needGemini = GEMINI_KEY && (!c.gemini || !fresh);
-    if (!needClaude && !needGemini) continue;
-    note(`人物ネットワーク作成: ${fav}`);
-    const [cl, ge] = await Promise.allSettled([
-      needClaude ? claude(networkPrompt(fav, hint)) : Promise.resolve(null),
-      needGemini ? gemini(networkPrompt(fav, hint), { json: true }) : Promise.resolve(null),
-    ]);
-    const next = { ...c, builtAt: now, hint };
-    if (!fresh) { delete next.claude; delete next.gemini; }
-    if (cl.status === "fulfilled" && cl.value) next.claude = extractJSON(cl.value) || c.claude;
-    else if (cl.status === "rejected") note(`  Claude失敗: ${cl.reason.message}`);
-    if (ge.status === "fulfilled" && ge.value) next.gemini = extractJSON(ge.value) || c.gemini;
-    else if (ge.status === "rejected") note(`  Gemini失敗: ${ge.reason.message}`);
-    cache[fav] = next;
-    await writeEnc("data/network.enc", cache); // 1人ずつ保存（途中で止まっても続きからできる）
+    const c = nodes[fav]; if (!c) continue;
+    const rel = new Map();
+    for (const v of [c.claude, c.gemini]) for (const r of v?.related || []) {
+      if (!r?.name || favNorm.has(norm(r.name))) continue;
+      const k = norm(r.name);
+      const e = rel.get(k) || { name: r.name.trim(), score: 0, hint: "" };
+      e.score += (Number(r.strength) || 1) + (["師弟", "血縁", "コンビ"].includes(r.category) ? 1 : 0);
+      e.hint = `${fav}の${r.category || ""}${r.relation ? "・" + r.relation : ""}`.slice(0, 40);
+      rel.set(k, e);
+    }
+    [...rel.values()].sort((a, b) => b.score - a.score).slice(0, 5).forEach((e) => { if (!seeds.has(norm(e.name))) seeds.set(norm(e.name), e); });
   }
-  if (skipped) note(`時間の都合で ${skipped}人分のつながり作りは次回に回しました`);
-  // 好きな人リストから消えた人のキャッシュは削除
-  for (const k of Object.keys(cache)) if (!favorites.includes(k)) delete cache[k];
+  await run([...seeds.values()].map((e) => ({ name: e.name, hint: nodes[e.name]?.hint ?? e.hint })), 2);
+
+  // 使われなくなった人のデータは削除
+  const keep = new Set([...favorites, ...[...seeds.values()].map((e) => e.name)]);
+  for (const k of Object.keys(nodes)) if (!keep.has(k)) delete nodes[k];
   return cache;
 }
 
@@ -328,7 +381,7 @@ async function main() {
   const cache = await buildNetworkCache(favorites, hints, await readEnc("data/network.enc", {}));
   await writeEnc("data/network.enc", cache);
 
-  const people = buildNetwork(favorites, cache);
+  const people = buildNetwork(favorites, cache.nodes);
   const index = buildIndex(people, hobbies);
   const related = people.filter((p) => !p.isFav);
   const topRelated = related.slice(0, 15).map((p) => p.name);
@@ -364,8 +417,8 @@ async function main() {
   await writeEnc("data/results.enc", {
     generatedAt: new Date().toISOString(),
     favorites, hobbies,
-    people: people.slice(0, 200),
-    programs: programs.slice(0, 400),
+    people: people.slice(0, 600),
+    programs: programs.slice(0, 1500),
     news: news.slice(0, 300),
     log,
   });

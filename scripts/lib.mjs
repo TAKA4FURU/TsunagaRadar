@@ -98,51 +98,90 @@ export function extractJSON(text) {
 }
 
 // ---- 人物ネットワーク ----
-// cache[fav] = { claude: {...}, gemini: {...}, builtAt }
-export function buildNetwork(favorites, cache) {
+// nodes[名前] = { claude: {...}, gemini: {...}, hop }
+// 2つのAIの答えをまとめる → [{name, aliases, relations, category, strength, sources}]
+function mergeRelated(c, self) {
+  const srcs = [["claude", c?.claude], ["gemini", c?.gemini]].filter(([, v]) => v && typeof v === "object");
+  const rel = new Map();
+  for (const [src, v] of srcs) {
+    for (const r of v.related || []) {
+      if (!r || typeof r.name !== "string") continue;
+      const keys = [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])].map(norm).filter(Boolean);
+      if (!keys.length || keys.includes(norm(self))) continue;
+      // 旧名どうしでも同じ人として扱う
+      let e = null;
+      for (const k of keys) if (rel.has(k)) { e = rel.get(k); break; }
+      if (!e) e = { name: r.name.trim(), aliases: new Set(), relations: [], categories: [], strengths: [], sources: new Set() };
+      (r.aliases || []).forEach((a) => typeof a === "string" && a.trim() && e.aliases.add(a.trim()));
+      if (r.relation) e.relations.push(String(r.relation));
+      if (r.category) e.categories.push(String(r.category));
+      e.strengths.push(Math.max(1, Math.min(3, Number(r.strength) || 1)));
+      e.sources.add(src);
+      for (const k of keys) rel.set(k, e);
+    }
+  }
+  return { srcs, list: [...new Set(rel.values())] };
+}
+
+export function buildNetwork(favorites, nodes = {}) {
   const favSet = new Map(favorites.map((f) => [norm(f), f]));
-  const people = new Map(); // norm → {name, aliases:Set, isFav, links:[]}
-  const get = (name) => {
-    const k = norm(name);
+  const people = new Map(); // norm → person
+  const alias = new Map();  // 旧名 norm → norm
+  const key = (name) => { const k = norm(name); return alias.get(k) || k; };
+  const get = (name, aliases = []) => {
+    let k = key(name);
     if (!k) return null;
-    if (favSet.has(k)) name = favSet.get(k);
-    if (!people.has(k)) people.set(k, { name, aliases: new Set(), isFav: favSet.has(k), links: [], description: "", kind: "" });
-    return people.get(k);
+    if (!people.has(k)) {
+      for (const a of aliases) { const ak = key(a); if (people.has(ak)) { k = ak; break; } }
+    }
+    if (!people.has(k)) people.set(k, { name: favSet.get(k) || name, aliases: new Set(), isFav: favSet.has(k), links: [], description: "", kind: "" });
+    const p = people.get(k);
+    for (const a of aliases) { const ak = norm(a); if (ak && ak !== k) { p.aliases.add(a); if (!alias.has(ak)) alias.set(ak, k); } }
+    return p;
   };
-  for (const fav of favorites) {
-    const node = get(fav);
-    const c = cache[fav] || {};
-    const srcs = [["claude", c.claude], ["gemini", c.gemini]].filter(([, v]) => v && typeof v === "object");
-    for (const [, v] of srcs) {
-      if (!node.description && v.description) node.description = String(v.description);
-      if (!node.kind && v.kind) node.kind = String(v.kind);
+  const addInfo = (p, c) => {
+    for (const v of [c?.claude, c?.gemini]) {
+      if (!v || typeof v !== "object") continue;
+      if (!p.description && v.description) p.description = String(v.description);
+      if (!p.kind && v.kind) p.kind = String(v.kind);
       for (const a of [...(v.aliases || []), ...(v.members || [])]) {
-        if (typeof a === "string" && norm(a).length >= 2 && norm(a) !== norm(fav)) node.aliases.add(a.trim());
+        if (typeof a === "string" && norm(a).length >= 2 && norm(a) !== norm(p.name)) { p.aliases.add(a.trim()); if (!alias.has(norm(a))) alias.set(norm(a), norm(p.name)); }
       }
     }
-    // 関係者の統合
-    const rel = new Map(); // norm → {name, relations:[], strengths:[], sources:Set}
-    for (const [src, v] of srcs) {
-      for (const r of v.related || []) {
-        if (!r || typeof r.name !== "string") continue;
-        const k = norm(r.name);
-        if (!k || k === norm(fav)) continue;
-        if (!rel.has(k)) rel.set(k, { name: r.name.trim(), relations: [], strengths: [], sources: new Set() });
-        const e = rel.get(k);
-        if (r.relation) e.relations.push(String(r.relation));
-        e.strengths.push(Math.max(1, Math.min(3, Number(r.strength) || 1)));
-        e.sources.add(src);
-      }
+  };
+  const linkOf = (e, fav, from, hop) => ({
+    fav, from, hop,
+    category: [...new Set(e.categories)][0] || "",
+    relation: [...new Set(e.relations)].slice(0, 2).join(" / "),
+    strength: Math.round((e.strengths.reduce((a, b) => a + b, 0) / e.strengths.length) * 10) / 10,
+    confirmed: e.sources.size >= 2,
+  });
+
+  // 好きな人を先に登録
+  for (const fav of favorites) addInfo(get(fav), nodes[fav]);
+  // 1段目
+  const hop1 = new Map(); // 人 → [好きな人]
+  for (const fav of favorites) {
+    for (const e of mergeRelated(nodes[fav], fav).list) {
+      const o = get(e.name, [...e.aliases]);
+      if (o.name === fav) continue;
+      o.links.push(linkOf(e, fav, fav, 1));
+      if (!o.isFav) { if (!hop1.has(o)) hop1.set(o, new Set()); hop1.get(o).add(fav); }
     }
-    for (const [, e] of rel) {
-      const other = get(e.name);
-      const strength = e.strengths.reduce((a, b) => a + b, 0) / e.strengths.length;
-      other.links.push({
-        fav, relation: [...new Set(e.relations)].slice(0, 2).join(" / "),
-        strength: Math.round(strength * 10) / 10,
-        confirmed: e.sources.size >= 2,
-        sources: [...e.sources],
-      });
+  }
+  // 2段目（1段目の人にさらに聞いた結果）
+  for (const [name, c] of Object.entries(nodes)) {
+    if (favSet.has(norm(name)) || c?.hop !== 2) continue;
+    const mid = get(name);
+    addInfo(mid, c);
+    const favsOfMid = hop1.get(mid) || new Set(mid.links.filter((l) => l.hop === 1).map((l) => l.fav));
+    for (const e of mergeRelated(c, name).list) {
+      const o = get(e.name, [...e.aliases]);
+      if (o === mid || o.isFav) continue;
+      for (const fav of favsOfMid) {
+        if (o.links.some((l) => l.fav === fav && l.hop === 1)) continue; // 直接つながっているなら1段目を優先
+        o.links.push(linkOf(e, fav, mid.name, 2));
+      }
     }
   }
   // 点数
@@ -152,10 +191,11 @@ export function buildNetwork(favorites, cache) {
     if (p.isFav) score = 10;
     else {
       const favs = new Set(p.links.map((l) => l.fav));
-      score = p.links.reduce((a, l) => a + l.strength * (l.confirmed ? 1 : 0.5), 0);
-      if (favs.size >= 2) score *= 1 + 0.25 * (favs.size - 1); // 複数の好きな人とつながる人を優遇
+      score = p.links.reduce((a, l) => a + l.strength * (l.confirmed ? 1 : 0.6) * (l.hop === 2 ? 0.35 : 1), 0);
+      if (favs.size >= 2) score *= 1 + 0.25 * Math.min(favs.size - 1, 4); // 複数の好きな人とつながる人を優遇
       score = Math.round(Math.min(score, 9) * 10) / 10;
     }
+    if (!p.isFav && !p.links.length) continue;
     list.push({ name: p.name, isFav: p.isFav, aliases: [...p.aliases], description: p.description, kind: p.kind, links: p.links, score });
   }
   list.sort((a, b) => b.score - a.score);
@@ -186,7 +226,7 @@ export function matchProgram(prog, index) {
   if (!hit.size && !hobbies.length) return null;
   const people = [...hit.values()].map((p) => ({
     name: p.name, fav: p.isFav, score: p.score,
-    via: p.isFav ? [] : p.links.slice().sort((a, b) => b.strength - a.strength).slice(0, 2).map((l) => ({ fav: l.fav, relation: l.relation, confirmed: l.confirmed })),
+    via: p.isFav ? [] : p.links.slice().sort((a, b) => (a.hop || 1) - (b.hop || 1) || b.strength - a.strength).slice(0, 2).map((l) => ({ fav: l.fav, from: l.from, hop: l.hop || 1, category: l.category, relation: l.relation, confirmed: l.confirmed })),
   }));
   const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbies.length * 4) * 10) / 10;
   return { people, hobbies, score, kind: people.some((p) => p.fav) ? "fav" : "discover" };
