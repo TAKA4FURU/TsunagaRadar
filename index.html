@@ -72,6 +72,11 @@
   .person { display: flex; justify-content: space-between; gap: 10px; }
   .score { color: var(--accent); font-size: 12px; white-space: nowrap; }
   details summary { cursor: pointer; color: var(--sub); font-size: 13px; }
+  .others { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 7px; }
+  .others ul { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; line-height: 1.9; }
+  .others li { display: flex; gap: 10px; align-items: center; }
+  .others .ot { color: var(--sub); min-width: 92px; font-variant-numeric: tabular-nums; }
+  .others a { color: var(--text); }
   pre { white-space: pre-wrap; font-size: 11px; color: var(--sub); }
   .hidden { display: none !important; }
 </style>
@@ -198,18 +203,55 @@ function peopleHTML(item) {
   return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}`;
 }
 
+// 本家（キー局）の判定。上ほど優先
+const KEY_STATIONS = [/^TBS/, /文化放送/, /ニッポン放送/, /TOKYO ?FM/i, /J-?WAVE/i, /^NHK/, /ラジオNIKKEI/, /bayfm/i, /NACK5/i, /InterFM/i,
+  /日本テレビ/, /テレビ朝日/, /フジテレビ/, /テレビ東京/];
+function keyRank(p) { const i = KEY_STATIONS.findIndex((re) => re.test(p.channel || "")); return i < 0 ? 99 : i; }
+function titleKey(t) {
+  return String(t || "").normalize("NFKC").replace(/[【\[（(][^】\]）)]*(再|再放送|ネット|録音|新|終)[^】\]）)]*[】\]）)]/g, "")
+    .replace(/[\s　・「」『』!！?？]/g, "").toLowerCase();
+}
+const DAYS_SHORT = (iso) => { const d = jst(iso); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}(${WD[d.getUTCDay()]})`; };
+
+// 同じ番組名を1枚にまとめる。代表 = 本家の局の次の放送 → 道内局 → いちばん早い放送
+function groupPrograms(list) {
+  const now = Date.now();
+  const m = new Map();
+  for (const p of list) {
+    if (p.end && Date.parse(p.end) < now) continue;
+    const k = titleKey(p.title) || p.id;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(p);
+  }
+  const groups = [];
+  for (const items of m.values()) {
+    items.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
+    const rep = items.slice().sort((a, b) => keyRank(a) - keyRank(b) || (b.local ? 1 : 0) - (a.local ? 1 : 0) || (a.start || "9").localeCompare(b.start || "9"))[0];
+    // 出演者・趣味はグループ全体から集める
+    const people = new Map(), hobbies = new Set();
+    for (const it of items) { (it.people || []).forEach((x) => people.has(x.name) || people.set(x.name, x)); (it.hobbies || []).forEach((h) => hobbies.add(h)); }
+    groups.push({ ...rep, people: [...people.values()], hobbies: [...hobbies], kind: [...people.values()].some((x) => x.fav) ? "fav" : rep.kind,
+      summary: rep.summary?.trim() ? rep.summary : (items.find((x) => x.summary?.trim())?.summary || ""), others: items.filter((x) => x !== rep) });
+  }
+  return groups;
+}
+
 function progCard(p) {
   const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
   const badges = [
     `<span class="badge">${esc(p.platform)}</span>`,
+    keyRank(p) < 99 && p.others?.length ? `<span class="badge">本家</span>` : "",
     p.local ? `<span class="badge af">道内局</span>` : "",
     p.aiFound ? `<span class="badge ai">AI検索・要確認</span>` : "",
   ].join("");
   const t = p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title);
+  const stations = new Set((p.others || []).map((o) => o.channel));
+  const others = p.others?.length ? `<details class="others"><summary>ほかの放送 ${stations.size}局・${p.others.length}回</summary>
+    <ul>${p.others.map((o) => `<li><span class="ot">${o.start ? `${DAYS_SHORT(o.start)} ${hhmm(o.start)}` : esc(o.dateLabel || "")}</span>${o.url ? `<a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.channel)}</a>` : esc(o.channel)}${o.local ? ` <span class="badge af">道内局</span>` : ""}</li>`).join("")}</ul></details>` : "";
   return `<div class="card ${p.kind}">
     <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
     <div class="title">${t}</div>${peopleHTML(p)}
-    ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}</div>`;
+    ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}${others}</div>`;
 }
 
 function chips(name, cur, opts) {
@@ -224,7 +266,7 @@ function noData() {
 function viewRecs() {
   const d = S.data; if (!d) return noData();
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
-  let list = d.programs.filter((p) => (S.f1 === "all" || p.kind === S.f1) && (S.f2 === "all" || cat(p) === S.f2));
+  let list = groupPrograms(d.programs.filter((p) => S.f2 === "all" || cat(p) === S.f2)).filter((p) => S.f1 === "all" || p.kind === S.f1);
   let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"]]);
   if (!list.length) return h + `<div class="empty">この条件の番組はありません</div>`;
