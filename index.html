@@ -156,7 +156,7 @@ async function runUpdate() {
 }
 async function lastRun() {
   if (!lsGet(LS.token)) return null;
-  const r = await fetch(api(`/actions/runs?per_page=1&t=${Date.now()}`), { headers: ghHeaders(), cache: "no-store" });
+  const r = await fetch(api(`/actions/workflows/update.yml/runs?per_page=1&t=${Date.now()}`), { headers: ghHeaders(), cache: "no-store" });
   if (!r.ok) return null;
   return (await r.json()).workflow_runs?.[0] || null;
 }
