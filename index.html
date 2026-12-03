@@ -79,6 +79,23 @@
   .others a { color: var(--text); }
   pre { white-space: pre-wrap; font-size: 11px; color: var(--sub); }
   .hidden { display: none !important; }
+  .sw { position: relative; margin-bottom: 8px; border-radius: 12px; overflow: hidden; touch-action: pan-y; }
+  .sw .card { margin: 0; position: relative; z-index: 1; transition: transform .2s ease; will-change: transform; }
+  .sw.drag .card { transition: none; }
+  .sw-act { position: absolute; inset: 0; display: flex; justify-content: flex-end; z-index: 0; }
+  .sw-act button { border: 0; color: #fff; font-size: 12px; font-weight: 700; width: 92px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px; }
+  .sw-act button b { font-size: 22px; font-weight: normal; }
+  .a-trash { background: #c2410c; } .a-block { background: #b91c1c; } .a-back { background: #0f766e; }
+  .card .x { position: absolute; top: 6px; right: 6px; background: none; border: 0; color: var(--sub); font-size: 15px; opacity: .55; padding: 4px 6px; }
+  .card .x:hover { opacity: 1; }
+  .card .meta { padding-right: 26px; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 78px); z-index: 20;
+    background: #2a3654; color: var(--text); border-radius: 10px; padding: 10px 14px; font-size: 14px; display: flex; gap: 14px;
+    align-items: center; box-shadow: 0 6px 20px rgba(0,0,0,.4); max-width: 92vw; }
+  .toast button { background: none; border: 0; color: var(--accent); font-weight: 700; font-size: 14px; white-space: nowrap; }
+  .toast span { white-space: nowrap; }
+  .chip.trash.on { background: #c2410c; border-color: #c2410c; color: #fff; }
 </style>
 </head>
 <body>
@@ -164,6 +181,101 @@ async function lastRun() {
   const r = await fetch(api(`/actions/workflows/update.yml/runs?per_page=1&t=${Date.now()}`), { headers: ghHeaders(), cache: "no-store" });
   if (!r.ok) return null;
   return (await r.json()).workflow_runs?.[0] || null;
+}
+
+// ---------- ゴミ箱・二度と表示しない（data/prefs.enc に暗号化して共有） ----------
+// prefs.items["prog"|"news"][キー] = { s: "trash"|"block"|"none", t: タイトル, at: 時刻 }
+const emptyPrefs = () => ({ items: { prog: {}, news: {} } });
+function prefState(type, key) { return S.prefs?.items?.[type]?.[key]?.s || "none"; }
+function mergePrefs(a, b) {
+  const out = emptyPrefs();
+  for (const type of ["prog", "news"]) {
+    for (const src of [a?.items?.[type] || {}, b?.items?.[type] || {}]) {
+      for (const [k, v] of Object.entries(src)) if (!out.items[type][k] || (v.at || 0) > (out.items[type][k].at || 0)) out.items[type][k] = v;
+    }
+  }
+  // 古い記録を整理（戻したもの・ニュースは30日で削除）
+  const old = Date.now() - 30 * 86400e3;
+  for (const type of ["prog", "news"]) for (const [k, v] of Object.entries(out.items[type])) {
+    if ((v.s === "none" || type === "news") && (v.at || 0) < old) delete out.items[type][k];
+  }
+  return out;
+}
+let prefTimer = null, prefSaving = false;
+function setPref(type, key, state, title) {
+  if (!lsGet(LS.token)) { toast("消すには「⚙設定」でGitHubトークンを入れてください"); return false; }
+  S.prefs ||= emptyPrefs();
+  const prev = S.prefs.items[type][key];
+  S.prefs.items[type][key] = { s: state, t: title, at: Date.now() };
+  clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 1200);
+  return prev;
+}
+async function savePrefs() {
+  if (prefSaving) { prefTimer = setTimeout(savePrefs, 1500); return; }
+  prefSaving = true;
+  try {
+    for (let i = 0; i < 2; i++) {
+      try {
+        const remoteTxt = await readFile("data/prefs.enc");
+        const remote = remoteTxt ? await decryptJSON(remoteTxt, lsGet(LS.pass)) : null;
+        S.prefs = mergePrefs(remote, S.prefs);
+        await writeFile("data/prefs.enc", await encryptJSON(S.prefs, lsGet(LS.pass)), "ゴミ箱・非表示を更新");
+        break;
+      } catch (e) { if (i === 1) throw e; await new Promise((r) => setTimeout(r, 1500)); }
+    }
+  } catch (e) { toast("保存できませんでした: " + e.message); }
+  finally { prefSaving = false; }
+}
+let toastTimer = null;
+function toast(msg, undo) {
+  document.querySelector(".toast")?.remove();
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button>元に戻す</button>` : ""}`;
+  if (undo) el.querySelector("button").onclick = () => { undo(); el.remove(); };
+  document.body.appendChild(el);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), 5000);
+}
+// カードにスライド操作を付ける
+function swipeWrap(type, key, title, inner, inTrash) {
+  const acts = inTrash
+    ? `<button class="a-back" data-act="none"><b>↩︎</b>元に戻す</button><button class="a-block" data-act="block"><b>⛔</b>二度と<br>表示しない</button>`
+    : `<button class="a-trash" data-act="trash"><b>🗑</b>ゴミ箱へ</button>`;
+  return `<div class="sw" data-type="${type}" data-key="${esc(key)}" data-title="${esc(title)}" data-open="${inTrash ? 184 : 92}">
+    <div class="sw-act">${acts}</div>${inner.replace('<div class="card', `<div class="card`).replace(/^(\s*<div class="card[^"]*">)/, `$1<button class="x" data-act="${inTrash ? "menu" : "trash"}" title="${inTrash ? "操作" : "ゴミ箱へ"}">${inTrash ? "⋯" : "✕"}</button>`)}</div>`;
+}
+let swS = null;
+document.addEventListener("touchstart", (e) => {
+  const sw = e.target.closest(".sw"); if (!sw) return;
+  document.querySelectorAll(".sw.open").forEach((o) => { if (o !== sw) closeSw(o); });
+  swS = { sw, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, mode: null, base: sw.classList.contains("open") ? -sw.dataset.open : 0 };
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!swS) return;
+  const dx = e.touches[0].clientX - swS.x, dy = e.touches[0].clientY - swS.y;
+  if (!swS.mode) { if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return; swS.mode = Math.abs(dx) > Math.abs(dy) ? "h" : "v"; }
+  if (swS.mode !== "h") return;
+  swS.dx = dx; swS.sw.classList.add("drag");
+  const x = Math.max(-swS.sw.dataset.open - 30, Math.min(0, swS.base + dx));
+  swS.sw.querySelector(".card").style.transform = `translateX(${x}px)`;
+}, { passive: true });
+document.addEventListener("touchend", () => {
+  if (!swS) return;
+  const { sw, mode, dx, base } = swS; swS = null;
+  sw.classList.remove("drag");
+  if (mode !== "h") return;
+  (base + dx < -50) ? openSw(sw) : closeSw(sw);
+});
+function openSw(sw) { sw.classList.add("open"); sw.querySelector(".card").style.transform = `translateX(-${sw.dataset.open}px)`; }
+function closeSw(sw) { sw.classList.remove("open"); sw.querySelector(".card").style.transform = ""; }
+function doAct(sw, act) {
+  const { type, key, title } = sw.dataset;
+  if (act === "menu") return sw.classList.contains("open") ? closeSw(sw) : openSw(sw);
+  const prev = setPref(type, key, act, title);
+  if (prev === false) return closeSw(sw);
+  const msg = { trash: "ゴミ箱に移しました", block: "二度と表示しないようにしました", none: "元に戻しました" }[act];
+  render();
+  toast(msg, () => { S.prefs.items[type][key] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
 }
 
 // ---------- 状態 ----------
@@ -270,31 +382,40 @@ function noData() {
 function viewRecs() {
   const d = S.data; if (!d) return noData();
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
-  let list = groupPrograms(d.programs.filter((p) => S.f2 === "all" || cat(p) === S.f2)).filter((p) => S.f1 === "all" || p.kind === S.f1);
+  const inTrash = S.f2 === "trash";
+  const all = groupPrograms(d.programs).filter((p) => prefState("prog", titleKey(p.title)) !== "block");
+  const trashN = all.filter((p) => prefState("prog", titleKey(p.title)) === "trash").length;
+  let list = groupPrograms(d.programs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
+    .filter((p) => { const st = prefState("prog", titleKey(p.title)); return inTrash ? st === "trash" : st === "none"; })
+    .filter((p) => S.f1 === "all" || p.kind === S.f1);
   let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
-        + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"]]);
-  if (!list.length) return h + `<div class="empty">この条件の番組はありません</div>`;
+        + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
+  if (inTrash) h += `<div class="help" style="margin:0 2px 8px">ゴミ箱の番組は、来週以降もここにだけ表示されます。左にスライドすると「元に戻す」「二度と表示しない」を選べます。</div>`;
+  if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "この条件の番組はありません"}</div>`;
   const timed = list.filter((p) => p.start).sort((a, b) => a.start.localeCompare(b.start));
   const untimed = list.filter((p) => !p.start).sort((a, b) => b.score - a.score);
   const groups = {};
   for (const p of timed) (groups[dayKey(p.start)] ||= []).push(p);
   for (const k of Object.keys(groups).sort()) {
     if (k < dayKey(Date.now())) continue;
-    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map(progCard).join("");
+    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map((p) => swipeWrap("prog", titleKey(p.title), p.title, progCard(p), inTrash)).join("");
   }
-  if (untimed.length) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map(progCard).join("");
+  if (untimed.length) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map((p) => swipeWrap("prog", titleKey(p.title), p.title, progCard(p), inTrash)).join("");
   return h;
 }
 
 function viewNews() {
   const d = S.data; if (!d) return noData();
-  const list = d.news.filter((n) => S.nf === "all" || n.kind === S.nf);
-  let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]]);
-  if (!list.length) return h + `<div class="empty">ニュースはありません</div>`;
-  return h + list.map((n) => `<div class="card ${n.kind}">
+  const inTrash = S.nf === "trash";
+  const visible = d.news.filter((n) => prefState("news", n.link) !== "block");
+  const trashN = visible.filter((n) => prefState("news", n.link) === "trash").length;
+  const list = visible.filter((n) => inTrash ? prefState("news", n.link) === "trash" : prefState("news", n.link) === "none" && (S.nf === "all" || n.kind === S.nf));
+  let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
+  if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "ニュースはありません"}</div>`;
+  return h + list.map((n) => swipeWrap("news", n.link, n.title, `<div class="card ${n.kind}">
     <div class="meta">${n.time ? `<span>${ago(n.time)}</span>` : ""}<span>${esc(n.source)}</span></div>
     <div class="title"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title.replace(/\s-\s[^-]+$/, ""))}</a></div>
-    ${peopleHTML(n)}</div>`).join("");
+    ${peopleHTML(n)}</div>`, inTrash)).join("");
 }
 
 function viewNet() {
@@ -433,10 +554,19 @@ function viewSettings() {
     <label>合言葉</label><input id="sPass" type="password" value="${esc(lsGet(LS.pass))}">
     <label>GitHubトークン（編集・更新ボタン用）</label><input id="sToken" type="password" value="${esc(lsGet(LS.token))}" placeholder="github_pat_...">
     <div class="row"><button class="btn sub" id="saveSet">保存</button><button class="btn sub" id="logout">この端末から消す</button></div>
+    ${blockedHTML()}
     ${S.data?.log?.length ? `<details style="margin-top:20px"><summary>前回の更新ログ</summary><pre>${esc(S.data.log.join("\n"))}</pre></details>` : ""}
     <div class="help" style="margin-top:20px">リポジトリ: <a style="color:var(--accent)" href="https://github.com/${OWNER}/${REPO}" target="_blank">${OWNER}/${REPO}</a></div>`;
 }
 
+function blockedHTML() {
+  const rows = [];
+  for (const type of ["prog", "news"]) for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "block") rows.push({ type, k, v });
+  if (!rows.length) return "";
+  return `<h2>二度と表示しない（${rows.length}件）</h2>` + rows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+    <div><span class="badge">${type === "prog" ? "番組" : "ニュース"}</span> ${esc(v.t || k)}</div>
+    <button class="btn sub" style="margin:0;padding:6px 12px;font-size:13px" data-unblock="${esc(type)}|${esc(k)}">戻す</button></div>`).join("");
+}
 async function refreshRunInfo() {
   const el = $("#runInfo"); if (!el) return;
   if (!lsGet(LS.token)) { el.textContent = "トークン未設定のため、更新状況は表示できません"; return; }
@@ -451,6 +581,8 @@ async function refreshRunInfo() {
 // ---------- 操作 ----------
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button, g[data-name]"); if (!t) return;
+  if (t.dataset.act) { const sw = t.closest(".sw"); if (sw) { e.preventDefault(); doAct(sw, t.dataset.act); } return; }
+  if (t.dataset.unblock) { const [type, ...rest] = t.dataset.unblock.split("|"); const key = rest.join("|"); setPref(type, key, "none", S.prefs.items[type][key]?.t); render(); toast("元に戻しました"); return; }
   if (t.dataset.v) { S.view = t.dataset.v; S.msg = ""; render(); if (S.view === "settings") refreshRunInfo(); window.scrollTo(0, 0); return; }
   if (t.dataset.chip) { S[t.dataset.chip] = t.dataset.val; render(); return; }
   if (t.dataset.name) { if (S.data.people.find((p) => p.name === t.dataset.name)?.isFav) { S.netFocus = t.dataset.name; render(); } return; }
@@ -481,10 +613,11 @@ document.addEventListener("change", (e) => { if (e.target.id === "netFocus") { S
 
 async function load() {
   const pass = lsGet(LS.pass);
-  const [fTxt, rTxt] = await Promise.all([readFile("data/favorites.enc"), readFile("data/results.enc")]);
+  const [fTxt, rTxt, pTxt] = await Promise.all([readFile("data/favorites.enc"), readFile("data/results.enc"), readFile("data/prefs.enc").catch(() => null)]);
   try {
     S.favs = fTxt ? await decryptJSON(fTxt, pass) : null;
     S.data = rTxt ? await decryptJSON(rTxt, pass) : null;
+    S.prefs = mergePrefs(pTxt ? await decryptJSON(pTxt, pass) : null, S.prefs);
   } catch { throw new Error("合言葉が違うようです"); }
 }
 

@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -405,6 +405,11 @@ async function main() {
     const { text, performers, ft, stationId, ...rest } = p;
     programs.push({ ...rest, performers: (performers || "").slice(0, 200), summary: (text || "").slice(0, 160), ...m });
   }
+  // 「二度と表示しない」にした番組・ニュースは除く
+  const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
+  const blocked = (type) => new Set(Object.entries(prefs?.items?.[type] || {}).filter(([, v]) => v.s === "block").map(([k]) => k));
+  const bProg = blocked("prog"), bNews = blocked("news");
+  for (let i = programs.length - 1; i >= 0; i--) if (bProg.has(titleKey(programs[i].title))) programs.splice(i, 1);
   programs.sort((a, b) => b.score - a.score);
   note(`おすすめ番組: ${programs.length}件`);
 
@@ -412,6 +417,7 @@ async function main() {
     const m = matchProgram({ title: n.title, performers: n.searchedFor, text: "" }, index);
     return { ...n, ...(m || { people: [], hobbies: [], score: 0, kind: "discover" }) };
   });
+  for (let i = news.length - 1; i >= 0; i--) if (bNews.has(news[i].link)) news.splice(i, 1);
   news.sort((a, b) => b.score - a.score || (b.time || "").localeCompare(a.time || ""));
 
   await writeEnc("data/results.enc", {

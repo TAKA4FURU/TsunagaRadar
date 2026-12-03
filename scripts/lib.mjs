@@ -231,3 +231,9 @@ export function matchProgram(prog, index) {
   const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbies.length * 4) * 10) / 10;
   return { people, hobbies, score, kind: people.some((p) => p.fav) ? "fav" : "discover" };
 }
+
+// 番組名の照合キー（index.html の titleKey と同じ）
+export function titleKey(t) {
+  return String(t || "").normalize("NFKC").replace(/[【\[（(][^】\]）)]*(再|再放送|ネット|録音|新|終)[^】\]）)]*[】\]）)]/g, "")
+    .replace(/[\s　・「」『』!！?？]/g, "").toLowerCase();
+}
