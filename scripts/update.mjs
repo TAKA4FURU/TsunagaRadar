@@ -87,8 +87,8 @@ async function claude(prompt) {
   throw new Error("Claude: 混雑のため応答なし");
 }
 
-const networkPrompt = (name) => `あなたは日本の芸能・お笑い・ラジオ・スポーツに詳しいリサーチャーです。
-「${name}」について調べ、次の形のJSONだけを返してください（説明文は不要）。
+const networkPrompt = (name, hint) => `あなたは日本の芸能・お笑い・ラジオ・スポーツに詳しいリサーチャーです。
+「${name}」${hint ? `（${hint}）` : ""}について調べ、次の形のJSONだけを返してください（説明文は不要）。
 
 {"kind":"個人 / コンビ・グループ / その他","description":"誰なのか20字以内（同名の人が複数いる場合は最も有名な人と、その旨）","members":["コンビ・グループの場合のメンバーの芸名"],"aliases":["よく使われる別名・旧芸名"],"related":[{"name":"人物名（芸名の正式表記）","relation":"どういう繋がりか15字以内（例: 長年のラジオ共演者）","strength":3}]}
 
@@ -96,20 +96,22 @@ const networkPrompt = (name) => `あなたは日本の芸能・お笑い・ラ�
 - strength は繋がりの深さ 1〜3（3が最も深い）。
 - 確信が持てない人物は入れないこと。架空の人物や推測は禁止。`;
 
-async function buildNetworkCache(favorites, cache) {
+async function buildNetworkCache(favorites, hints, cache) {
   const now = Date.now();
   for (const fav of favorites) {
     const c = cache[fav] || {};
-    const fresh = c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3;
+    const hint = hints[fav] || "";
+    const fresh = c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3 && (c.hint || "") === hint;
     const needClaude = CLAUDE_KEY && (!c.claude || !fresh);
     const needGemini = GEMINI_KEY && (!c.gemini || !fresh);
     if (!needClaude && !needGemini) continue;
     note(`人物ネットワーク作成: ${fav}`);
     const [cl, ge] = await Promise.allSettled([
-      needClaude ? claude(networkPrompt(fav)) : Promise.resolve(null),
-      needGemini ? gemini(networkPrompt(fav), { json: true }) : Promise.resolve(null),
+      needClaude ? claude(networkPrompt(fav, hint)) : Promise.resolve(null),
+      needGemini ? gemini(networkPrompt(fav, hint), { json: true }) : Promise.resolve(null),
     ]);
-    const next = { ...c, builtAt: now };
+    const next = { ...c, builtAt: now, hint };
+    if (!fresh) { delete next.claude; delete next.gemini; }
     if (cl.status === "fulfilled" && cl.value) next.claude = extractJSON(cl.value) || c.claude;
     else if (cl.status === "rejected") note(`  Claude失敗: ${cl.reason.message}`);
     if (ge.status === "fulfilled" && ge.value) next.gemini = extractJSON(ge.value) || c.gemini;
@@ -122,25 +124,33 @@ async function buildNetworkCache(favorites, cache) {
 }
 
 // ---------------- 番組 ----------------
-// radiko: JP1=北海道（そのまま聴ける）、JP13=東京（エリアフリー＝radikoプレミアムで聴ける）
+// radiko: 全国47エリア（エリアフリー会員なので全局聴ける）。北海道の局には印をつける
 async function fetchRadiko() {
   const progs = [];
   const seen = new Set();
-  for (const area of ["JP1", "JP13"]) {
-    for (let d = 0; d < DAYS; d++) {
-      const ymd = jstDate(d).replace(/-/g, "");
+  const hokkaido = new Set();
+  const jobs = [];
+  for (let a = 1; a <= 47; a++) for (let d = 0; d < DAYS; d++) jobs.push([`JP${a}`, jstDate(d).replace(/-/g, "")]);
+  let fail = 0;
+  const worker = async () => {
+    while (jobs.length) {
+      const [area, ymd] = jobs.shift();
       try {
         const xml = await fetchText(`https://radiko.jp/v3/program/date/${ymd}/${area}.xml`);
         for (const p of parseRadikoXml(xml)) {
+          if (area === "JP1") hokkaido.add(p.stationId);
           const id = `${p.stationId}-${p.ft}`;
           if (seen.has(id)) continue;
           seen.add(id);
-          progs.push({ ...p, id: "r-" + id, source: area === "JP1" ? "radiko" : "radiko-areafree", platform: area === "JP1" ? "ラジオ（北海道）" : "ラジオ（エリアフリー）" });
+          progs.push({ ...p, id: "r-" + id, source: "radiko", platform: "ラジオ（radiko）" });
         }
-      } catch (e) { note(`radiko ${area} ${ymd} 取得失敗: ${e.message}`); }
-      await sleep(400);
+      } catch (e) { if (++fail <= 5) note(`radiko ${area} ${ymd} 取得失敗: ${e.message}`); }
+      await sleep(250);
     }
-  }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  for (const p of progs) p.local = hokkaido.has(p.stationId);
+  if (fail > 5) note(`radiko 取得失敗 計${fail}件`);
   note(`radiko: ${progs.length}番組`);
   return progs;
 }
@@ -281,11 +291,18 @@ async function main() {
     note("好きな人リストがまだありません。ページで登録してください。");
     return;
   }
-  const favorites = [...new Set(fav.favorites.map((s) => String(s).trim()).filter(Boolean))];
+  // 「名前（メモ）」形式ならメモをAIへのヒントにする
+  const hints = {};
+  const favorites = [...new Set(fav.favorites.map((raw) => {
+    const s = String(raw).trim();
+    const m = s.match(/^(.+?)\s*[（(](.+)[）)]\s*$/);
+    if (m) { hints[m[1].trim()] = m[2].trim(); return m[1].trim(); }
+    return s;
+  }).filter(Boolean))];
   const hobbies = [...new Set((fav.hobbies || []).map((s) => String(s).trim()).filter(Boolean))];
   if (!GEMINI_KEY && !CLAUDE_KEY) note("AIのAPIキーがないため、人物ネットワークを作れません（好きな人本人だけで照合します）");
 
-  const cache = await buildNetworkCache(favorites, await readEnc("data/network.enc", {}));
+  const cache = await buildNetworkCache(favorites, hints, await readEnc("data/network.enc", {}));
   await writeEnc("data/network.enc", cache);
 
   const people = buildNetwork(favorites, cache);

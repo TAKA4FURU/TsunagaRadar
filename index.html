@@ -197,7 +197,7 @@ function progCard(p) {
   const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
   const badges = [
     `<span class="badge">${esc(p.platform)}</span>`,
-    p.source === "radiko-areafree" ? `<span class="badge af">要プレミアム</span>` : "",
+    p.local ? `<span class="badge af">道内局</span>` : "",
     p.aiFound ? `<span class="badge ai">AI検索・要確認</span>` : "",
   ].join("");
   const t = p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title);
@@ -317,7 +317,7 @@ function drawGraph() {
 function viewFavs() {
   const f = S.favs || { favorites: [], hobbies: [] };
   const ro = !lsGet(LS.token);
-  return `<div class="help">1行に1人（コンビ・グループ名もOK）。趣味・好きなジャンルは番組名やニュースの言葉と照らし合わせます。</div>
+  return `<div class="help">1行に1人（コンビ・グループ名もOK）。同じ名前の人がいそうな場合は「名前（説明）」と書くと、AIが人違いしにくくなります。趣味・好きなジャンルは番組名やニュースの言葉と照らし合わせます。</div>
     <label>好きな芸能人・スポーツ選手</label>
     <textarea id="favList" ${ro ? "readonly" : ""} placeholder="例）伊集院光">${esc(f.favorites.join("\n"))}</textarea>
     <label>趣味・好きなジャンル（任意）</label>
