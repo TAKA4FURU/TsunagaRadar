@@ -7,7 +7,7 @@ const b64 = (buf) => Buffer.from(buf).toString("base64");
 const unb64 = (s) => new Uint8Array(Buffer.from(s, "base64"));
 
 async function deriveKey(pass, salt) {
-  const base = await subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const base = await subtle.importKey("raw", new TextEncoder().encode(String(pass).normalize("NFKC").trim()), "PBKDF2", false, ["deriveKey"]);
   return subtle.deriveKey(
     { name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" },
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
