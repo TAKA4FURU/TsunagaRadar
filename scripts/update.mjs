@@ -389,6 +389,18 @@ async function fetchTVer(names) {
   return progs;
 }
 
+// AIが返した日時（形式がまちまち）を日本時間のISO形式にそろえる。読めなければ null
+function toJstIso(v) {
+  if (!v || typeof v !== "string") return null;
+  let t = v.trim().normalize("NFKC");
+  const m = t.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[ T]+(\d{1,2})[:時](\d{2})?)?/);
+  if (!m) return null;
+  const [, y, mo, d, h = "0", mi = "0"] = m;
+  if (/[+-]\d{2}:?\d{2}$|Z$/.test(t)) { const ms = Date.parse(t); if (!isNaN(ms)) return new Date(ms).toISOString(); }
+  const iso = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}T${String(h).padStart(2, "0")}:${String(mi || "0").padStart(2, "0")}:00+09:00`;
+  return isNaN(Date.parse(iso)) ? null : iso;
+}
+
 // 北海道の地上波（民放）・ABEMA は Gemini のGoogle検索で探す
 async function fetchByAISearch(names) {
   if (!GEMINI_KEY) return [];
@@ -414,7 +426,7 @@ async function fetchByAISearch(names) {
           if (!x?.title) continue;
           progs.push({
             id: `a-${norm(x.title)}-${x.start || ""}`, source: "ai", platform: x.platform || "地上波", channel: x.channel || "",
-            title: String(x.title), start: x.start ? (/[+Z]/.test(x.start.slice(10)) ? x.start : x.start + ":00+09:00") : null, end: null,
+            title: String(x.title), start: toJstIso(x.start), end: null,
             performers: (x.people || []).join(" "), text: "", url: x.url || "", aiFound: true,
           });
         }

@@ -139,7 +139,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "0.3"; // アプリを更新するたびに上げる
+const APP_VERSION = "0.4"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -915,12 +915,21 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("change", (e) => { if (e.target.id === "netFocus") { S.netFocus = e.target.value; render(); } });
 
+// 日時が読めない番組は、日時なし（「いつでも見られる・日時未確認」）として扱う
+function fixTimes(d) {
+  if (!d) return d;
+  const ok = (v) => v && !isNaN(Date.parse(v));
+  for (const p of d.programs || []) { if (!ok(p.start)) p.start = null; if (!ok(p.end)) p.end = null; }
+  for (const n of d.news || []) if (!ok(n.time)) n.time = null;
+  if (!ok(d.generatedAt)) d.generatedAt = new Date().toISOString();
+  return d;
+}
 async function load() {
   const pass = lsGet(LS.pass);
   const [fTxt, rTxt, pTxt] = await Promise.all([readFile("data/favorites.enc"), readFile("data/results.enc"), readFile("data/prefs.enc").catch(() => null)]);
   try {
     S.favs = fTxt ? await decryptJSON(fTxt, pass) : null;
-    S.data = rTxt ? await decryptJSON(rTxt, pass) : null;
+    S.data = rTxt ? fixTimes(await decryptJSON(rTxt, pass)) : null;
     S.prefs = mergePrefs(pTxt ? await decryptJSON(pTxt, pass) : null, S.prefs);
     S.netCache = null;
   } catch { throw new Error("合言葉が違うようです"); }
