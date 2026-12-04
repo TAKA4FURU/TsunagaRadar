@@ -140,7 +140,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "0.6"; // アプリを更新するたびに上げる
+const APP_VERSION = "0.7"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -237,6 +237,7 @@ function setPref(type, key, state, title, extra = {}) {
   const prev = S.prefs.items[type][key];
   S.prefs.items[type][key] = { s: state, t: title, at: Date.now(), ...extra };
   if (type === "link" || type === "person") S.netCache = null;
+  if (type === "link" || type === "person" || type === "miss") S.memo = null;
   clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 1200);
   return prev;
 }
@@ -262,7 +263,7 @@ function toast(msg, undo) {
   const el = document.createElement("div");
   el.className = "toast";
   el.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button>元に戻す</button>` : ""}`;
-  if (undo) el.querySelector("button").onclick = () => { undo(); S.netCache = null; el.remove(); };
+  if (undo) el.querySelector("button").onclick = () => { undo(); S.netCache = null; S.memo = null; render(); el.remove(); };
   document.body.appendChild(el);
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), 5000);
 }
@@ -305,8 +306,22 @@ function doAct(sw, act) {
   const prevs = keys.map((k) => [k, S.prefs?.items?.[type]?.[k]]);
   if (keys.map((k) => setPref(type, k, act, title)).includes(false)) return closeSw(sw);
   const msg = { trash: "ゴミ箱に移しました", block: "二度と表示しないようにしました", none: "元に戻しました" }[act];
-  render();
+  removeCard(sw, act);
   toast(msg, () => { for (const [k, prev] of prevs) S.prefs.items[type][k] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
+}
+
+// 一覧を作り直さずに、押したカードだけを縮めて消す（すぐ反応するように）
+function removeCard(sw, act) {
+  sw.style.height = sw.offsetHeight + "px";
+  sw.style.transition = "height .22s ease, opacity .22s ease, margin .22s ease";
+  requestAnimationFrame(() => { sw.style.height = "0px"; sw.style.opacity = "0"; sw.style.marginBottom = "0px"; });
+  setTimeout(() => sw.remove(), 240);
+  // ゴミ箱の件数表示を更新
+  const chip = document.querySelector('.chip[data-val="trash"]');
+  if (chip) {
+    const n = Math.max(0, (parseInt((chip.textContent.match(/\d+/) || ["0"])[0], 10) || 0) + (act === "trash" ? 1 : -1));
+    chip.textContent = `🗑ゴミ箱${n ? " " + n : ""}`;
+  }
 }
 
 // ---------- 手で直したつながりを反映（scripts/lib.mjs の applyEdits と同じ考え方） ----------
@@ -354,7 +369,9 @@ function netPeople() {
 // 番組・ニュースの出演者から、消した人・消したつながりを除く
 function isMiss(item, who) { return S.prefs?.items?.miss?.[`${titleKey(item.title)}|${who}`]?.s === "miss"; }
 function cleanItem(item) {
-  const map = new Map(netPeople().map((p) => [p.name, p]));
+  const net = netPeople();
+  if (S.netMapFor !== net) { S.netMap = new Map(net.map((p) => [p.name, p])); S.origNames = new Set((S.data.people || []).map((q) => q.name)); S.netMapFor = net; }
+  const map = S.netMap;
   const people = [];
   const hobbies = (item.hobbies || []).filter((h) => !isMiss(item, "#" + h));
   const hobbyHits = (item.hobbyHits || []).filter((h) => hobbies.includes(h.hobby));
@@ -362,7 +379,7 @@ function cleanItem(item) {
     if (isMiss(item, x.name)) continue;
     const p = map.get(x.name);
     // 一覧に載っていない人（人数の上限で省いた人）はそのまま。手で消した結果いなくなった人は除く
-    if (!p) { if (!(S.data.people || []).some((q) => q.name === x.name) && S.prefs?.items?.person?.[x.name]?.s !== "remove") people.push(x); continue; }
+    if (!p) { if (!S.origNames.has(x.name) && S.prefs?.items?.person?.[x.name]?.s !== "remove") people.push(x); continue; }
     if (x.fav) { people.push(x); continue; }
     const via = (x.via || []).filter((v) => p.links.some((l) => l.fav === v.fav && (l.hop || 1) === (v.hop || 1) && (!v.from || l.from === v.from)));
     const best = p.links.slice().sort((a, b) => a.hop - b.hop || b.strength - a.strength).slice(0, 2);
@@ -438,7 +455,7 @@ function editorClick(t) {
   }
   return false;
 }
-function savePrefsSoon() { S.netCache = null; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); }
+function savePrefsSoon() { S.netCache = null; S.memo = null; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); }
 
 // ---------- 状態 ----------
 const S = { view: "recs", data: null, favs: null, f1: "all", f2: "all", nf: "all", netFocus: "", msg: "" };
@@ -664,10 +681,13 @@ function viewRecs() {
   const d = S.data; if (!d) return noData();
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
   const inTrash = S.f2 === "trash";
-  const progs = d.programs.map(cleanItem).filter(Boolean);
-  const all = groupPrograms(progs).filter((p) => groupState(p) !== "block");
+  // 重い計算（出演者の整理・番組のまとめ）は覚えておき、必要なときだけやり直す
+  if (!S.memo || S.memo.data !== d) S.memo = { data: d, groups: {} };
+  S.memo.progs ||= d.programs.map(cleanItem).filter(Boolean);
+  const grouped = (c) => (S.memo.groups[c] ||= groupPrograms(c === "all" ? S.memo.progs : S.memo.progs.filter((p) => cat(p) === c)));
+  const all = grouped("all").filter((p) => groupState(p) !== "block");
   const trashN = all.filter((p) => groupState(p) === "trash").length;
-  let list = groupPrograms(progs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
+  let list = grouped(inTrash ? "all" : S.f2)
     .filter((p) => { const st = groupState(p); return inTrash ? st === "trash" : st === "none"; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
   let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["genre", "🏷ジャンル"], ["mention", "💬名前のみ"]])
@@ -689,7 +709,9 @@ function viewRecs() {
 function viewNews() {
   const d = S.data; if (!d) return noData();
   const inTrash = S.nf === "trash";
-  const visible = d.news.map(cleanItem).filter(Boolean).filter((n) => prefState("news", n.link) !== "block");
+  if (!S.memo || S.memo.data !== d) S.memo = { data: d, groups: {} };
+  S.memo.news ||= d.news.map(cleanItem).filter(Boolean);
+  const visible = S.memo.news.filter((n) => prefState("news", n.link) !== "block");
   const trashN = visible.filter((n) => prefState("news", n.link) === "trash").length;
   const list = visible.filter((n) => inTrash ? prefState("news", n.link) === "trash" : prefState("news", n.link) === "none" && (S.nf === "all" || n.kind === S.nf));
   let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
@@ -946,7 +968,7 @@ async function load() {
     S.favs = fTxt ? await decryptJSON(fTxt, pass) : null;
     S.data = rTxt ? fixTimes(await decryptJSON(rTxt, pass)) : null;
     S.prefs = mergePrefs(pTxt ? await decryptJSON(pTxt, pass) : null, S.prefs);
-    S.netCache = null;
+    S.netCache = null; S.memo = null;
   } catch { throw new Error("合言葉が違うようです"); }
 }
 
