@@ -94,6 +94,10 @@
   .a-trash { background: #c2410c; } .a-regular { background: #6d28d9; }
   .card .x.x2nd { right: 34px; font-size: 13px; }
   .sw .card .meta, .sw .card .why, .sw .card .pick { padding-right: 58px; }
+  .foot { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .foot .open { margin-top: 0; }
+  .savebtn { background: none; border: 1px solid var(--line); color: var(--sub); border-radius: 8px; font-size: 12px; padding: 3px 10px; }
+  .savebtn.on { color: #93c5fd; border-color: #3b5b9a; background: rgba(59,91,154,.18); }
   .pick { font-size: 13px; color: var(--accent); margin: 2px 0 6px; line-height: 1.5; }
   .picks h2 { color: var(--accent); } .a-block { background: #b91c1c; } .a-back { background: #0f766e; }
   .card .x { position: absolute; top: 6px; right: 6px; background: none; border: 0; color: var(--sub); font-size: 15px; opacity: .55; padding: 4px 6px; }
@@ -144,7 +148,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.2"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.3"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -217,18 +221,18 @@ async function lastRun() {
 
 // ---------- ゴミ箱・二度と表示しない（data/prefs.enc に暗号化して共有） ----------
 // prefs.items["prog"|"news"][キー] = { s: "trash"|"block"|"none", t: タイトル, at: 時刻 }
-const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {} } });
+const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {}, save: {} } });
 function prefState(type, key) { return S.prefs?.items?.[type]?.[key]?.s || "none"; }
 function mergePrefs(a, b) {
   const out = emptyPrefs();
-  for (const type of ["prog", "news", "link", "person", "miss"]) {
+  for (const type of ["prog", "news", "link", "person", "miss", "save"]) {
     for (const src of [a?.items?.[type] || {}, b?.items?.[type] || {}]) {
       for (const [k, v] of Object.entries(src)) if (!out.items[type][k] || (v.at || 0) > (out.items[type][k].at || 0)) out.items[type][k] = v;
     }
   }
   // 古い記録を整理（戻したもの・ニュースは30日で削除）
   const old = Date.now() - 30 * 86400e3;
-  for (const type of ["prog", "news", "link", "person", "miss"]) for (const [k, v] of Object.entries(out.items[type])) {
+  for (const type of ["prog", "news", "link", "person", "miss", "save"]) for (const [k, v] of Object.entries(out.items[type])) {
     if ((v.s === "none" || type === "news") && (v.at || 0) < old) delete out.items[type][k];
   }
   return out;
@@ -338,12 +342,61 @@ function updateCounts() {
     const all = S.memo.groups[`${S.when}:all`] || [];
     const n = (st) => all.filter((p) => groupState(p) === st).length;
     const set = (v, label, c) => { const el = document.querySelector(`.chip[data-val="${v}"]`); if (el) el.textContent = `${label}${c ? " " + c : ""}`; };
-    set("trash", "🗑ゴミ箱", n("trash")); set("regular", "📌定番", n("regular"));
+    set("trash", "🗑ゴミ箱", n("trash")); set("regular", "📌定番", n("regular")); set("saved", "🔖あとで", savedList("prog").length);
   } else if (S.view === "news" && S.memo?.newsGroups) {
     const el = document.querySelector('.chip[data-val="trash"]');
     const c = (S.memo.newsGroups || []).filter((g) => newsState(g) === "trash").length;
     if (el) el.textContent = `🗑ゴミ箱${c ? " " + c : ""}`;
+    const sv = document.querySelector('.chip[data-val="saved"]'); if (sv) { const k = savedList("news").length; sv.textContent = `🔖保存${k ? " " + k : ""}`; }
   }
+}
+
+// ---------- 🔖 保存（あとで読む・聴く）。prefs.items.save[キー] = { s: "save", t, at, item: 記事・番組の控え } ----------
+const saveReg = new Map(); // ボタン → 控え
+function progSaveKey(p) { return `prog:${titleKey(p.title)}|${p.start || p.url || p.id}`; }
+function isSaved(key) { return S.prefs?.items?.save?.[key]?.s === "save"; }
+function saveBtn(kind, item) {
+  const key = kind === "news" ? `news:${item.link}` : progSaveKey(item);
+  const snap = kind === "news"
+    ? { kind, title: item.title, link: item.link, source: item.source, time: item.time }
+    : { kind, title: item.title, channel: item.channel, start: item.start, end: item.end, url: item.url, stationId: item.stationId, ft: item.ft, platform: item.platform, source: item.source, episode: item.episode, dateLabel: item.dateLabel };
+  saveReg.set(key, snap);
+  const on = isSaved(key);
+  return `<button class="savebtn ${on ? "on" : ""}" data-save="${esc(key)}">${on ? "🔖 保存済み" : kind === "news" ? "🔖 保存" : "🔖 あとで聴く・見る"}</button>`;
+}
+function toggleSave(btn) {
+  const key = btn.dataset.save;
+  const on = isSaved(key);
+  const snap = saveReg.get(key) || S.prefs?.items?.save?.[key]?.item;
+  if (setPref("save", key, on ? "none" : "save", snap?.title || key, on ? {} : { item: snap }) === false) return;
+  btn.classList.toggle("on", !on);
+  btn.textContent = !on ? "🔖 保存済み" : key.startsWith("news:") ? "🔖 保存" : "🔖 あとで聴く・見る";
+  toast(!on ? (key.startsWith("news:") ? "保存しました（ニュースの「🔖保存」から見られます）" : "保存しました（おすすめの「🔖あとで」から見られます）") : "保存を外しました");
+  setTimeout(updateCounts, 0);
+}
+// 保存した記事・番組の一覧（データの更新で消えないよう、控えから表示）
+function savedList(kind) {
+  return Object.entries(S.prefs?.items?.save || {})
+    .filter(([k, v]) => v.s === "save" && v.item && k.startsWith(kind + ":"))
+    .map(([k, v]) => ({ key: k, at: v.at, ...v.item }))
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
+}
+function savedCard(x) {
+  const del = `<button class="savebtn on" data-save="${esc(x.key)}">🔖 保存を外す</button>`;
+  if (x.kind === "news") {
+    return `<div class="card"><div class="meta">${x.time ? `<span>${ago(x.time)}</span>` : ""}<span>${esc(x.source || "")}</span></div>
+      <div class="title"><a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(String(x.title).replace(/\s-\s[^-]+$/, ""))}</a></div><div class="foot">${del}</div></div>`;
+  }
+  const now = Date.now(), st = Date.parse(x.start || ""), en = Date.parse(x.end || "");
+  let status = "";
+  if (x.source === "radiko" && st) {
+    const left = Math.ceil((st + 7 * 86400e3 - now) / 86400e3);
+    status = en > now ? (st > now ? "放送前" : "放送中") : left > 0 ? `タイムフリーで聴ける（あと${left}日）` : "タイムフリーの期限切れ";
+  } else if (en && en < now) status = "放送・配信終了";
+  const ou = openUrl(x);
+  return `<div class="card"><div class="meta">${st ? `<b>${DAYS_SHORT(x.start)} ${hhmm(x.start)}</b>` : esc(x.dateLabel || "")}<span>${esc(x.channel || "")}</span>${status ? `<span class="badge">${esc(status)}</span>` : ""}</div>
+    <div class="title">${esc(x.title)}</div>${x.episode ? `<div class="help">${esc(x.episode)}</div>` : ""}
+    <div class="foot">${ou ? `<a class="open" href="${esc(ou[1])}" target="_blank" rel="noopener">↗ ${ou[0]}</a>` : ""}${del}</div></div>`;
 }
 
 // ---------- 手で直したつながりを反映（scripts/lib.mjs の applyEdits と同じ考え方） ----------
@@ -697,7 +750,7 @@ function progCard(p) {
     <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
     <div class="title">${t}</div>${p.episode ? `<div class="help" style="margin:-2px 0 6px">${esc(p.episode)}${p.dateLabel ? `（${esc(p.dateLabel)}）` : ""}</div>` : ""}${peopleHTML(p)}
     ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}
-    ${openUrl(p) ? `<a class="open" href="${esc(openUrl(p)[1])}" target="_blank" rel="noopener">↗ ${openUrl(p)[0]}</a>` : ""}${others}</div>`;
+    <div class="foot">${openUrl(p) ? `<a class="open" href="${esc(openUrl(p)[1])}" target="_blank" rel="noopener">↗ ${openUrl(p)[0]}</a>` : ""}${saveBtn("prog", p)}</div>${others}</div>`;
 }
 
 function chips(name, cur, opts) {
@@ -726,7 +779,8 @@ function viewRecs() {
   const wrap = (p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), view);
   let h = chips("when", S.when, [["future", "📅 これから"], ["past", "🕘 タイムフリー（過去7日）"]])
         + chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["genre", "🏷ジャンル"], ["mention", "💬名前のみ"]])
-        + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["regular", `📌定番${cnt("regular") ? " " + cnt("regular") : ""}`], ["trash", `🗑ゴミ箱${cnt("trash") ? " " + cnt("trash") : ""}`]]);
+        + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["regular", `📌定番${cnt("regular") ? " " + cnt("regular") : ""}`], ["saved", `🔖あとで${savedList("prog").length ? " " + savedList("prog").length : ""}`], ["trash", `🗑ゴミ箱${cnt("trash") ? " " + cnt("trash") : ""}`]]);
+  if (S.f2 === "saved") { const sl = savedList("prog"); return h + (sl.length ? `<div class="help" style="margin:0 2px 8px">「あとで聴く・見る」に保存した番組です。自分で外すまで残ります。</div>` + sl.map(savedCard).join("") : `<div class="empty">まだありません。番組の「🔖 あとで聴く・見る」で保存できます。</div>`); }
   if (view === "trash") h += `<div class="help" style="margin:0 2px 8px">ゴミ箱の番組は、来週以降もここにだけ表示されます。左にスライドすると「元に戻す」「二度と表示しない」を選べます。</div>`;
   if (view === "regular") h += `<div class="help" style="margin:0 2px 8px">「いつも聴いてる」番組です。普段の一覧とイチオシには出ません。</div>`;
   if (past && view === "normal") h += `<div class="help" style="margin:0 2px 8px">radikoのタイムフリーで、放送から7日間いつでも聴けます。「↗ radikoで開く」からどうぞ。</div>`;
@@ -790,12 +844,15 @@ function viewNews() {
   const visible = S.memo.newsGroups.filter((g) => newsState(g) !== "block");
   const trashN = visible.filter((g) => newsState(g) === "trash").length;
   const list = visible.filter((g) => inTrash ? newsState(g) === "trash" : newsState(g) === "none" && (S.nf === "all" || g.kind === S.nf));
-  let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
+  const savedN = savedList("news").length;
+  let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["saved", `🔖保存${savedN ? " " + savedN : ""}`], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
+  if (S.nf === "saved") { const sl = savedList("news"); return h + (sl.length ? sl.map(savedCard).join("") : `<div class="empty">保存した記事はまだありません。記事の「🔖 保存」で保存できます。</div>`); }
   if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "ニュースはありません"}</div>`;
   return h + list.map((n) => swipeWrap("news", n.links.join("\u0001"), n.title, `<div class="card ${n.kind}">
     <div class="meta">${n.time ? `<span>${ago(n.time)}</span>` : ""}<span>${esc(n.source)}</span></div>
     <div class="title"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title.replace(/\s-\s[^-]+$/, ""))}</a></div>
     ${peopleHTML(n)}
+    <div class="foot">${saveBtn("news", n)}</div>
     ${n.others.length ? `<details class="others"><summary>ほかの記事 ${n.others.length}件（${esc([...new Set(n.others.map((o) => o.source).filter(Boolean))].slice(0, 3).join("・"))}${n.others.length > 3 ? "…" : ""}）</summary>
       <ul>${n.others.map((o) => `<li><span class="ot">${o.time ? ago(o.time) : ""}</span><a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.source || "記事")}</a></li>`).join("")}</ul></details>` : ""}
     </div>`, inTrash)).join("");
@@ -980,6 +1037,7 @@ async function refreshRunInfo() {
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button, g[data-name]"); if (!t) return;
   if (t.closest(".modal") && editorClick(t)) return;
+  if (t.dataset.save) { toggleSave(t); if (t.closest(".card") && (S.f2 === "saved" || S.nf === "saved")) render(); return; }
   if (t.dataset.miss) {
     const sw = t.closest(".sw"); if (!sw) return;
     const who = t.dataset.miss;
