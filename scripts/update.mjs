@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { aliasKey, verdictOf, unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -12,6 +12,7 @@ const GEMINI_MODEL = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const CLAUDE_MODEL = env.CLAUDE_MODEL || "claude-haiku-5-5";
 const NETWORK_MAX_AGE_DAYS = 30;
 const DAYS = 7;
+const TIMEFREE_DAYS = 7; // radikoのタイムフリーで聴ける日数
 const UA = "Mozilla/5.0 (TsunagaRadar; personal use)";
 const T0 = Date.now();
 const NETWORK_DEADLINE = T0 + 18 * 60e3; // つながり作りはここまで（残りは次回に続きから）
@@ -294,7 +295,8 @@ async function fetchRadiko() {
   const seen = new Set();
   const hokkaido = new Set();
   const jobs = [];
-  for (let a = 1; a <= 47; a++) for (let d = 0; d < DAYS; d++) jobs.push([`JP${a}`, jstDate(d).replace(/-/g, "")]);
+  // 今日から先7日（これから）＋過去7日（タイムフリーで聴ける分）
+  for (let a = 1; a <= 47; a++) for (let d = -TIMEFREE_DAYS; d < DAYS; d++) jobs.push([`JP${a}`, jstDate(d).replace(/-/g, "")]);
   let fail = 0;
   const worker = async () => {
     while (jobs.length) {
@@ -313,7 +315,7 @@ async function fetchRadiko() {
       await sleep(250);
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
+  await Promise.all([worker(), worker(), worker(), worker(), worker()]);
   for (const p of progs) p.local = hokkaido.has(p.stationId);
   if (fail > 5) note(`radiko 取得失敗 計${fail}件`);
   note(`radiko: ${progs.length}番組`);
@@ -461,6 +463,51 @@ async function fetchNews(names) {
   return items;
 }
 
+// ---------------- 今日のイチオシ3本 ----------------
+// 「知らないけど面白そう」を優先: 好きな人の冠番組（番組名に名前が入る＝たぶん知っている）や、📌いつも聴いてる・ゴミ箱の番組は除く
+async function makePicks(shows, prefs, people) {
+  if (!CLAUDE_KEY && !GEMINI_KEY) return [];
+  const st = (k) => prefs?.items?.prog?.[k]?.s || "none";
+  const favNames = people.filter((p) => p.isFav).flatMap((p) => [p.name, ...(p.aliases || [])]).map(normKeepLong).filter((k) => [...k].length >= 3);
+  const now = Date.now();
+  const inWindow = (g) => [g, ...(g.airings || [])].some((a) => { const t = Date.parse(a.start || ""); return !t || (t > now - 6 * 86400e3 && t < now + 3 * 86400e3); });
+  const cands = [];
+  for (const g of shows) {
+    const k = titleKey(g.title);
+    if (st(k) !== "none" || !inWindow(g)) continue;
+    const titleN = normKeepLong(g.title);
+    if (favNames.some((f) => titleN.includes(f))) continue; // 好きな人の冠番組は「もう知っている」とみなす
+    const appear = (g.people || []).filter((x) => !x.hit || x.hit.where === "番組名" || x.hit.where === "出演者" || g.source === "tver" || g.aiFound);
+    const strong = (g.hobbyHits || []).filter((h) => h.strong);
+    if (!appear.length && !strong.length) continue;
+    const guest = /ゲスト|迎え|登場|出演/.test(g.summary || "") ? 4 : 0;
+    const score = appear.reduce((a, x) => a + (x.score || 0), 0) + strong.length * 3 + guest;
+    cands.push({ g, k, score, appear });
+  }
+  cands.sort((a, b) => b.score - a.score);
+  const top = cands.slice(0, 10);
+  if (!top.length) return [];
+  const lines = top.map((c, i) => {
+    const who = c.appear.map((x) => x.fav ? `${x.name}（好きな人）` : `${x.name}（${(x.via || [])[0] ? `${x.via[0].fav}の${x.via[0].category || "つながり"}` : "つながり"}）`).join("、");
+    return `${i + 1}. 「${c.g.title}」${c.g.channel || ""}／出演: ${who || "なし"}${(c.g.hobbies || []).length ? `／ジャンル: ${c.g.hobbies.join("、")}` : ""}／説明: ${(c.g.summary || "").slice(0, 120)}`;
+  }).join("\n");
+  const prompt = `ユーザーは「まだ知らない面白い番組」を探しています。次の候補から、ユーザーが新しく発見して楽しめそうな番組を3本選び、それぞれ「なぜ面白そうか」を35字以内の日本語で書いてください。
+同じような番組ばかりにならないように、なるべく違う人・違う種類から選んでください。
+${lines}
+
+次の形のJSON配列だけを返してください: [{"i":1,"reason":"…"}]`;
+  const text = CLAUDE_KEY ? await claude(prompt) : await gemini(prompt, { json: true });
+  const arr = extractJSON(text);
+  const out = [];
+  if (Array.isArray(arr)) for (const r of arr) {
+    const c = top[(Number(r?.i) || 0) - 1];
+    if (c && !out.some((o) => o.key === c.k)) out.push({ key: c.k, title: c.g.title, reason: String(r.reason || "").slice(0, 60) });
+    if (out.length >= 3) break;
+  }
+  note(`今日のイチオシ: ${out.map((o) => o.title).join("、") || "なし"}`);
+  return out;
+}
+
 // ---------------- 本体 ----------------
 async function main() {
   await fs.mkdir("data", { recursive: true });
@@ -505,9 +552,12 @@ async function main() {
     const m = matchProgram(p, index, miss);
     if (!m) continue;
     seen.add(p.id);
-    // 終わった番組は除外（TVerは配信終了日で判定）
-    const endT = Date.parse(p.end || "");
-    if (endT && endT < Date.now()) continue;
+    // 終わった番組は除外（TVerは配信終了日で判定）。radikoはタイムフリーで聴ける期間（放送から7日）は残す
+    const endT = Date.parse(p.end || ""), startT = Date.parse(p.start || "");
+    if (endT && endT < Date.now()) {
+      const timefree = p.source === "radiko" && startT && startT > Date.now() - TIMEFREE_DAYS * 86400e3 + 30 * 60e3;
+      if (!timefree) continue;
+    }
     const { text, performers, ...rest } = p;
     programs.push({ ...rest, performers: (performers || "").slice(0, 200), summary: (text || "").slice(0, 160), ...m });
   }
@@ -541,11 +591,14 @@ async function main() {
   for (let i = news.length - 1; i >= 0; i--) if (bNews.has(news[i].link)) news.splice(i, 1);
   news.sort((a, b) => b.score - a.score || (b.time || "").localeCompare(a.time || ""));
 
+  const picks = await makePicks(keptShows, prefs, people).catch((e) => (note(`イチオシ選び失敗: ${e.message}`), []));
+
   await writeEnc("data/results.enc", {
     generatedAt: new Date().toISOString(),
     favorites, hobbies,
     people: people.slice(0, 600),
     programs: keptShows,
+    picks,
     news: news.slice(0, 300),
     log,
   });
