@@ -38,6 +38,9 @@
     padding: 5px 12px; font-size: 13px; }
   .chip.on { background: var(--accent); color: #1a1205; border-color: var(--accent); font-weight: 600; }
   h2 { font-size: 14px; color: var(--sub); margin: 18px 2px 8px; font-weight: 600; }
+  /* 日付の見出しはスクロールしても画面上部に残す */
+  h2.day { position: sticky; top: var(--hh, 52px); z-index: 4; margin: 14px -14px 8px; padding: 8px 16px;
+    background: rgba(15,20,32,.96); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); color: var(--text); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-bottom: 8px; }
   .card.fav { border-left: 4px solid var(--fav); }
   .card.discover { border-left: 4px solid var(--disc); }
@@ -84,6 +87,9 @@
   .others a { color: var(--text); }
   pre { white-space: pre-wrap; font-size: 11px; color: var(--sub); }
   .hidden { display: none !important; }
+  #searchbar { max-width: 860px; margin: 0 auto; padding: 10px 14px 0; }
+  #searchbar input { padding: 9px 12px; font-size: 16px; border-radius: 10px; }
+  .qinfo { font-size: 12px; color: var(--sub); margin: 0 2px 8px; }
   .sw { position: relative; margin-bottom: 8px; border-radius: 12px; overflow: hidden; touch-action: pan-y; }
   .sw .card { margin: 0; position: relative; z-index: 1; transition: transform .2s ease; will-change: transform; }
   .sw.drag .card { transition: none; }
@@ -128,6 +134,7 @@
   <h1>Tsunaga<span>Radar</span> <small class="ver" id="ver"></small></h1>
   <div class="upd" id="upd"></div>
 </header>
+<div id="searchbar" class="hidden"><input id="q" type="search" placeholder="🔍 番組名・出演者・局名で探す" autocomplete="off"></div>
 <main id="main"></main>
 <nav id="nav" class="hidden">
   <button data-v="recs"><b>📺</b>おすすめ</button>
@@ -148,9 +155,12 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.5"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.6"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
+// ヘッダーの高さ（日付の見出しをその下に貼り付けるため）
+const setHH = () => document.documentElement.style.setProperty("--hh", document.querySelector("header").offsetHeight + "px");
+setHH(); window.addEventListener("resize", setHH);
 const LS = { pass: "tr_pass", token: "tr_token" };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -558,6 +568,7 @@ function render() {
 }
 function renderInner() {
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.view));
+  document.getElementById("searchbar").classList.toggle("hidden", !(S.data && (S.view === "recs" || S.view === "news")));
   const d = S.data;
   $("#upd").innerHTML = d ? `更新: ${esc(dayLabel(dayKey(d.generatedAt)))} ${hhmm(d.generatedAt)}` : "";
   const v = { recs: viewRecs, news: viewNews, net: viewNet, favs: viewFavs, settings: viewSettings }[S.view];
@@ -762,6 +773,15 @@ function noData() {
   return `<div class="empty">まだおすすめがありません。<br>初回の更新には10〜20分ほどかかります。<br>「⚙設定」で進み具合を確認できます。</div>`;
 }
 
+// 検索: 空白で区切った言葉がすべて含まれるもの
+function qWords() { return String(S.q || "").normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean); }
+function hitQ(item, words) {
+  if (!words.length) return true;
+  const hay = [item.title, item.channel, item.source, item.episode, item.summary, item.dateLabel,
+    ...(item.people || []).map((x) => x.name), ...(item.hobbies || []), ...(item.others || []).map((o) => o.channel || o.source)]
+    .filter(Boolean).join(" ").normalize("NFKC").toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
 function viewRecs() {
   const d = S.data; if (!d) return noData();
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
@@ -776,16 +796,19 @@ function viewRecs() {
   let list = grouped(S.when, view === "normal" ? S.f2 : "all")
     .filter((p) => { const st = groupState(p); return view === "normal" ? st === "none" : st === view; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
+  const words = qWords();
+  if (words.length) list = list.filter((p) => hitQ(p, words));
   const wrap = (p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), view);
   let h = chips("when", S.when, [["future", "📅 これから"], ["past", "🕘 タイムフリー（過去7日）"]])
         + chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["genre", "🏷ジャンル"], ["mention", "💬名前のみ"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["regular", `📌定番${cnt("regular") ? " " + cnt("regular") : ""}`], ["saved", `🔖あとで${savedList("prog").length ? " " + savedList("prog").length : ""}`], ["trash", `🗑ゴミ箱${cnt("trash") ? " " + cnt("trash") : ""}`]]);
-  if (S.f2 === "saved") { const sl = savedList("prog"); return h + (sl.length ? `<div class="help" style="margin:0 2px 8px">「あとで聴く・見る」に保存した番組です。自分で外すまで残ります。</div>` + sl.map(savedCard).join("") : `<div class="empty">まだありません。番組の「🔖 あとで聴く・見る」で保存できます。</div>`); }
+  if (S.f2 === "saved") { const sl = savedList("prog").filter((x) => hitQ(x, qWords())); return h + (sl.length ? `<div class="help" style="margin:0 2px 8px">「あとで聴く・見る」に保存した番組です。自分で外すまで残ります。</div>` + sl.map(savedCard).join("") : `<div class="empty">まだありません。番組の「🔖 あとで聴く・見る」で保存できます。</div>`); }
   if (view === "trash") h += `<div class="help" style="margin:0 2px 8px">ゴミ箱の番組は、来週以降もここにだけ表示されます。左にスライドすると「元に戻す」「二度と表示しない」を選べます。</div>`;
   if (view === "regular") h += `<div class="help" style="margin:0 2px 8px">「いつも聴いてる」番組です。普段の一覧とイチオシには出ません。</div>`;
   if (past && view === "normal") h += `<div class="help" style="margin:0 2px 8px">radikoのタイムフリーで、放送から7日間いつでも聴けます。「↗ radikoで開く」からどうぞ。</div>`;
   // 今日のイチオシ（これから・普段の一覧・絞り込みなしのときだけ）
-  if (!past && view === "normal" && S.f1 === "all" && S.f2 === "all" && (d.picks || []).length) {
+  if (words.length) h += `<div class="qinfo">「${esc(S.q)}」の検索結果: ${list.length}番組</div>`;
+  if (!words.length && !past && view === "normal" && S.f1 === "all" && S.f2 === "all" && (d.picks || []).length) {
     const pool = [...grouped("future", "all"), ...grouped("past", "all")];
     const picked = [];
     for (const pk of d.picks) {
@@ -802,9 +825,9 @@ function viewRecs() {
   const today = dayKey(Date.now());
   for (const k of Object.keys(groups).sort((a, b) => past ? b.localeCompare(a) : a.localeCompare(b))) {
     if (!past && k < today) continue;
-    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map(wrap).join("");
+    h += `<h2 class="day">${esc(dayLabel(k))}</h2>` + groups[k].map(wrap).join("");
   }
-  if (untimed.length && !past) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map(wrap).join("");
+  if (untimed.length && !past) h += `<h2 class="day">いつでも見られる・日時未確認</h2>` + untimed.map(wrap).join("");
   return h;
 }
 
@@ -843,10 +866,12 @@ function viewNews() {
   S.memo.newsGroups ||= groupNews(S.memo.news);
   const visible = S.memo.newsGroups.filter((g) => newsState(g) !== "block");
   const trashN = visible.filter((g) => newsState(g) === "trash").length;
-  const list = visible.filter((g) => inTrash ? newsState(g) === "trash" : newsState(g) === "none" && (S.nf === "all" || g.kind === S.nf));
+  const words = qWords();
+  const list = visible.filter((g) => inTrash ? newsState(g) === "trash" : newsState(g) === "none" && (S.nf === "all" || g.kind === S.nf)).filter((g) => hitQ(g, words));
   const savedN = savedList("news").length;
   let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["saved", `🔖保存${savedN ? " " + savedN : ""}`], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
-  if (S.nf === "saved") { const sl = savedList("news"); return h + (sl.length ? sl.map(savedCard).join("") : `<div class="empty">保存した記事はまだありません。記事の「🔖 保存」で保存できます。</div>`); }
+  if (words.length && S.nf !== "saved") h += `<div class="qinfo">「${esc(S.q)}」の検索結果: ${list.length}件</div>`;
+  if (S.nf === "saved") { const sl = savedList("news").filter((x) => hitQ(x, words)); return h + (sl.length ? sl.map(savedCard).join("") : `<div class="empty">保存した記事はまだありません。記事の「🔖 保存」で保存できます。</div>`); }
   if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "ニュースはありません"}</div>`;
   return h + list.map((n) => swipeWrap("news", n.links.join("\u0001"), n.title, `<div class="card ${n.kind}">
     <div class="meta">${n.time ? `<span>${ago(n.time)}</span>` : ""}<span>${esc(n.source)}</span></div>
@@ -1078,6 +1103,12 @@ document.addEventListener("click", async (e) => {
   } catch (err) {
     S.msg = `<div class="msg err">${esc(err.message)}</div>`; render();
   }
+});
+// 入力するたびに少し待ってから絞り込む（検索欄は作り直さないので、入力中のキーボードは閉じない）
+let qTimer = null;
+document.getElementById("q").addEventListener("input", (e) => {
+  clearTimeout(qTimer);
+  qTimer = setTimeout(() => { S.q = e.target.value; render(); }, 250);
 });
 document.addEventListener("change", (e) => { if (e.target.id === "netFocus") { S.netFocus = e.target.value; render(); } });
 
