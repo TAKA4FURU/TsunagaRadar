@@ -84,17 +84,35 @@ export function parseRss(xml) {
 }
 
 // AIの返答からJSONを取り出す
+// AIの返答からJSONを取り出す。前後の説明文や、途中の [注] のような括弧があっても、
+// 正しく読めるJSONが見つかるまで候補を順に試す
 export function extractJSON(text) {
   if (!text) return null;
-  let t = String(text).replace(/```json|```/g, "");
-  const firstObj = t.indexOf("{"), firstArr = t.indexOf("[");
-  let start = -1, close = "";
-  if (firstArr >= 0 && (firstObj < 0 || firstArr < firstObj)) { start = firstArr; close = "]"; }
-  else if (firstObj >= 0) { start = firstObj; close = "}"; }
-  if (start < 0) return null;
-  const end = t.lastIndexOf(close);
-  if (end <= start) return null;
-  try { return JSON.parse(t.slice(start, end + 1)); } catch { return null; }
+  const src = String(text);
+  const cands = [];
+  for (const m of src.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) cands.push(m[1]);
+  cands.push(src);
+  for (const t of cands) {
+    try { const v = JSON.parse(t.trim()); if (v && typeof v === "object") return v; } catch {}
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (ch !== "[" && ch !== "{") continue;
+      let depth = 0, inStr = false, esc = false;
+      for (let j = i; j < t.length; j++) {
+        const c = t[j];
+        if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+        if (c === '"') inStr = true;
+        else if (c === "[" || c === "{") depth++;
+        else if (c === "]" || c === "}") {
+          if (--depth === 0) {
+            try { const v = JSON.parse(t.slice(i, j + 1)); if (v && typeof v === "object" && (Array.isArray(v) ? v.length : Object.keys(v).length)) return v; } catch {}
+            break;
+          }
+        }
+      }
+    }
+  }
+  return null;
 }
 
 // ---- 人物ネットワーク ----

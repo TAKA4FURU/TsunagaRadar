@@ -82,7 +82,7 @@ async function geminiOnce(prompt, { search = false, json = false } = {}) {
         const j = await res.json().catch(() => ({}));
         if (res.ok) {
           geminiFails = 0;
-          return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+          return (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
         }
         lastErr = `${model} HTTP ${res.status} ${(j.error?.message || "").slice(0, 160)}`;
         geminiErrors.add(lastErr.slice(0, 120));
@@ -229,10 +229,12 @@ ${lines}
         text = await claude(prompt); by = "claude";
       }
       const arr = extractJSON(text);
-      if (!Array.isArray(arr)) continue;
+      if (!Array.isArray(arr)) { note(`  AIの返答を読み取れませんでした: ${String(text || "").replace(/\s+/g, " ").slice(0, 120)}`); continue; }
       for (const r of arr) {
         const c = batch[(Number(r?.i) || 0) - 1];
-        if (c && ["正しい", "誤り", "不明"].includes(r.verdict)) { cache.verify[c.key] = { v: r.verdict, by }; checked++; }
+        const vd = String(r?.verdict || "");
+        const v = /誤|違/.test(vd) ? "誤り" : /正し|事実|確認でき/.test(vd) ? "正しい" : /不明|わから|根拠/.test(vd) ? "不明" : "";
+        if (c && v) { cache.verify[c.key] = { v, by }; checked++; }
       }
       await writeEnc("data/network.enc", cache);
     } catch (e) { note(`事実確認失敗: ${e.message}`); }
@@ -276,10 +278,12 @@ ${batch.map((b, j) => `${j + 1}. 人物「${b.person}」／別名「${b.alias}�
     try {
       const text = CLAUDE_KEY ? await claude(prompt) : await gemini(prompt, { json: true });
       const arr = extractJSON(text);
-      if (!Array.isArray(arr)) continue;
+      if (!Array.isArray(arr)) { note(`  AIの返答を読み取れませんでした: ${String(text || "").replace(/\s+/g, " ").slice(0, 120)}`); continue; }
       for (const r of arr) {
         const b = batch[(Number(r?.i) || 0) - 1];
-        if (b && ["旧芸名", "愛称", "本名", "別人", "不明"].includes(r.type)) { cache.aliasType[b.k] = r.type; done++; }
+        const ty = String(r?.type || "");
+        const type = /本名/.test(ty) ? "本名" : /別人|別の人/.test(ty) ? "別人" : /旧|襲名|前の/.test(ty) ? "旧芸名" : /愛称|略称|ニックネーム|通称/.test(ty) ? "愛称" : /不明|わから/.test(ty) ? "不明" : "";
+        if (b && type) { cache.aliasType[b.k] = type; done++; }
       }
       await writeEnc("data/network.enc", cache);
     } catch (e) { note(`別名の判定失敗: ${e.message}`); }
@@ -404,13 +408,15 @@ function toJstIso(v) {
 }
 
 // 北海道の地上波（民放）・ABEMA は Gemini のGoogle検索で探す
-async function fetchByAISearch(names) {
+async function fetchByAISearch(favs, others = []) {
   if (!GEMINI_KEY) return [];
   const progs = [];
   const today = jstDate(0), last = jstDate(DAYS - 1);
-  for (let i = 0; i < names.length; i += 5) {
+  const batches = [];
+  for (const n of favs) batches.push([n]);                      // 好きな人は1人ずつ（見落としを減らす）
+  for (let i = 0; i < others.length; i += 2) batches.push(others.slice(i, i + 2));
+  for (const batch of batches) {
     if (late(TOTAL_DEADLINE - 2 * 60e3)) break;
-    const batch = names.slice(i, i + 5);
     const prompt = `今日は${today}（日本時間）です。Google検索で調べて、${today}〜${last}に放送・配信される番組のうち、次の人物が出演するものを探してください: ${batch.join("、")}
 
 対象: 北海道で見られる地上波テレビ（HBC・STV・HTB・UHB・TVh・NHK総合）、ABEMAの無料放送。
@@ -422,7 +428,9 @@ async function fetchByAISearch(names) {
 - 検索で確認できた番組だけ。推測で作らないこと。見つからなければ []。
 - 東京の番組が北海道では別の日時・別の局で放送される場合は、北海道の日時と局にすること。`;
     try {
-      const arr = extractJSON(await gemini(prompt, { search: true }));
+      const text = await gemini(prompt, { search: true });
+      const arr = extractJSON(text);
+      if (!Array.isArray(arr) && !/\[\s*\]/.test(String(text || ""))) note(`  AI番組検索の返答を読み取れませんでした（${batch.join("、")}）: ${String(text || "").replace(/\s+/g, " ").slice(0, 120)}`);
       if (Array.isArray(arr)) {
         for (const x of arr) {
           if (!x?.title) continue;
@@ -543,7 +551,7 @@ async function main() {
   const radiko = await fetchRadiko();
   const nhk = await fetchNHK();
   const tver = late(TOTAL_DEADLINE - 6 * 60e3) ? [] : await fetchTVer(searchNames);
-  const ai = late(TOTAL_DEADLINE - 4 * 60e3) ? (note("時間の都合でAI番組検索は省略"), []) : await fetchByAISearch(searchNames);
+  const ai = late(TOTAL_DEADLINE - 4 * 60e3) ? (note("時間の都合でAI番組検索は省略"), []) : await fetchByAISearch(favorites, related.slice(0, 10).map((p) => p.name));
 
   const programs = [];
   const seen = new Set();
