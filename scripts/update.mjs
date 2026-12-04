@@ -515,8 +515,24 @@ async function main() {
   const blocked = (type) => new Set(Object.entries(prefs?.items?.[type] || {}).filter(([, v]) => v.s === "block").map(([k]) => k));
   const bProg = blocked("prog"), bNews = blocked("news");
   for (let i = programs.length - 1; i >= 0; i--) if (bProg.has(titleKey(programs[i].title))) programs.splice(i, 1);
-  programs.sort((a, b) => b.score - a.score);
-  note(`おすすめ番組: ${programs.length}件`);
+  // 同じ番組名の放送は1つにまとめ、ほかの局・時間は小さな情報（airings）として持つ
+  const byTitle = new Map();
+  for (const p of programs.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"))) {
+    const k = titleKey(p.title) || p.id;
+    if (!byTitle.has(k)) byTitle.set(k, { ...p, airings: [] });
+    else {
+      const g = byTitle.get(k);
+      g.airings.push({ channel: p.channel, stationId: p.stationId, ft: p.ft, start: p.start, end: p.end, local: p.local, url: p.url, platform: p.platform, source: p.source });
+      if (p.score > g.score) g.score = p.score;
+    }
+  }
+  // 好きな人・趣味の番組は必ず残し、残りの枠を「つながり」の番組で点数順に埋める
+  const shows = [...byTitle.values()];
+  const must = shows.filter((g) => g.people.some((x) => x.fav) || (g.hobbies || []).length).sort((a, b) => b.score - a.score);
+  const rest = shows.filter((g) => !must.includes(g)).sort((a, b) => b.score - a.score);
+  const MAX_SHOWS = 1500;
+  const keptShows = [...must.slice(0, MAX_SHOWS), ...rest.slice(0, Math.max(0, MAX_SHOWS - must.length))];
+  note(`おすすめ番組: ${programs.length}放送・${shows.length}番組（保存 ${keptShows.length}番組、うち好きな人・趣味 ${Math.min(must.length, MAX_SHOWS)}番組）`);
 
   const news = (await fetchNews([...favorites, ...topRelated, ...hobbies])).map((n) => {
     const m = matchProgram({ title: n.title, performers: n.searchedFor, text: "" }, index, miss);
@@ -529,7 +545,7 @@ async function main() {
     generatedAt: new Date().toISOString(),
     favorites, hobbies,
     people: people.slice(0, 600),
-    programs: programs.slice(0, 1500),
+    programs: keptShows,
     news: news.slice(0, 300),
     log,
   });

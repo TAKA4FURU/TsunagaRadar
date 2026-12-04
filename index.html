@@ -139,7 +139,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "0.4"; // アプリを更新するたびに上げる
+const APP_VERSION = "0.5"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -918,6 +918,14 @@ document.addEventListener("change", (e) => { if (e.target.id === "netFocus") { S
 // 日時が読めない番組は、日時なし（「いつでも見られる・日時未確認」）として扱う
 function fixTimes(d) {
   if (!d) return d;
+  // まとめて保存された放送（airings）を、1放送ずつのデータに戻す
+  const out = [];
+  for (const p of d.programs || []) {
+    const { airings, ...base } = p;
+    out.push(base);
+    (airings || []).forEach((a, i) => out.push({ ...base, ...a, id: `${base.id}-${i}` }));
+  }
+  d.programs = out;
   const ok = (v) => v && !isNaN(Date.parse(v));
   for (const p of d.programs || []) { if (!ok(p.start)) p.start = null; if (!ok(p.end)) p.end = null; }
   for (const n of d.news || []) if (!ok(n.time)) n.time = null;
