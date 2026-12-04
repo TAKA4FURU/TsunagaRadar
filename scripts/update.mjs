@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { verdictOf, unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -72,7 +72,7 @@ async function geminiOnce(prompt, { search = false, json = false } = {}) {
   let lastErr = "";
   for (const model of GEMINI_MODELS) {
     for (let i = 0; i < 2; i++) {
-      const wait = 4500 - (Date.now() - geminiLast); // 無料枠の回数制限に配慮
+      const wait = 1500 - (Date.now() - geminiLast); // 回数制限に配慮して少し間をあける
       if (wait > 0) await sleep(wait);
       geminiLast = Date.now();
       try {
@@ -136,7 +136,8 @@ strength は繋がりの深さ 1〜3（3が最も深い。師弟・血縁・コ�
 async function askNetwork(name, hint, count) {
   const [cl, ge] = await Promise.allSettled([
     CLAUDE_KEY ? claude(networkPrompt(name, hint, count)) : Promise.resolve(null),
-    GEMINI_KEY ? gemini(networkPrompt(name, hint, count), { json: true }) : Promise.resolve(null),
+    // Geminiは検索が必要な作業（番組探し・事実確認）だけに使う。Claudeが無いときだけGeminiで作る
+    GEMINI_KEY && !CLAUDE_KEY ? gemini(networkPrompt(name, hint, count), { json: true }) : Promise.resolve(null),
   ]);
   const out = {};
   if (cl.status === "fulfilled" && cl.value) out.claude = extractJSON(cl.value);
@@ -198,38 +199,44 @@ async function buildNetworkCache(favorites, hints, cache) {
 }
 
 // 片方のAIだけが言っている血縁・師弟・コンビの関係を、検索で事実確認する
-async function verifyRisky(cache) {
+async function verifyRisky(cache, favorites) {
   cache.verify ||= {};
-  const claims = unverifiedClaims(cache.nodes, cache.verify);
+  const canSearch = !!GEMINI_KEY && !geminiOff;
+  const claims = unverifiedClaims(cache.nodes, cache.verify, { favorites, recheck: canSearch });
   if (!claims.length) return;
   let checked = 0;
   for (let i = 0; i < claims.length; i += 12) {
     if (late(TOTAL_DEADLINE - 16 * 60e3)) break;
     const batch = claims.slice(i, i + 12);
-    const lines = batch.map((c, j) => `${j + 1}. 「${c.self}」と「${c.other}」は「${c.cat}」の関係（${c.relation}）`).join("\n");
-    const prompt = `次の人物関係が事実かどうか確認してください。
+    const lines = batch.map((c, j) => `${j + 1}. 「${c.self}」と「${c.other}」は「${c.cat || "知り合い"}」の関係（${c.relation}）`).join("\n");
+    const prompt = `次の人物関係が事実かどうか、Google検索で確認してください。
 ${lines}
 
 判定:
 - 正しい … 公表された事実として確認できる
 - 誤り … 事実と異なる（例: 実際は兄弟ではない、師匠が別の人）
 - 不明 … 確かな根拠が見つからない
+関係の説明が細部まで正確でなくても、2人のあいだにその種類の関係があれば「正しい」。
 「血縁」は、実の家族・親戚であることが公表されている場合だけ「正しい」。名字が同じ・似ているだけ、仲が良いだけは「誤り」。
 次の形のJSON配列だけを返してください: [{"i":1,"verdict":"正しい"}]`;
     try {
-      let text = null;
-      if (GEMINI_KEY && !geminiOff) text = await gemini(prompt, { search: true }).catch(() => null);
-      if (!text && CLAUDE_KEY) text = await claude(prompt);
+      let text = null, by = "gemini";
+      if (GEMINI_KEY && !geminiOff) text = await gemini(prompt, { search: true }).catch((e) => (note(`  Gemini検索失敗: ${e.message}`), null));
+      if (!text && CLAUDE_KEY) {
+        // 検索なしの判定は、すでにある結果を上書きしない（あとで検索できるときに確認し直す）
+        if (batch.every((c) => c.key in cache.verify)) continue;
+        text = await claude(prompt); by = "claude";
+      }
       const arr = extractJSON(text);
       if (!Array.isArray(arr)) continue;
       for (const r of arr) {
         const c = batch[(Number(r?.i) || 0) - 1];
-        if (c && ["正しい", "誤り", "不明"].includes(r.verdict)) { cache.verify[c.key] = r.verdict; checked++; }
+        if (c && ["正しい", "誤り", "不明"].includes(r.verdict)) { cache.verify[c.key] = { v: r.verdict, by }; checked++; }
       }
       await writeEnc("data/network.enc", cache);
     } catch (e) { note(`事実確認失敗: ${e.message}`); }
   }
-  const bad = Object.values(cache.verify).filter((v) => v === "誤り").length;
+  const bad = Object.values(cache.verify).filter((v) => verdictOf(v) === "誤り").length;
   note(`事実確認: ${checked}件を確認（これまでに誤りと判定 ${bad}件）${claims.length > checked ? `、残り${claims.length - checked}件は次回` : ""}`);
 }
 
@@ -417,7 +424,7 @@ async function main() {
   const cache = await buildNetworkCache(favorites, hints, await readEnc("data/network.enc", {}));
   await writeEnc("data/network.enc", cache);
 
-  await verifyRisky(cache);
+  await verifyRisky(cache, favorites);
   const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
   const people = buildNetwork(favorites, cache.nodes, { verify: cache.verify || {}, edits: { link: prefs?.items?.link || {}, person: prefs?.items?.person || {} } });
   const index = buildIndex(people, hobbies);

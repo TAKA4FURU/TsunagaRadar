@@ -103,6 +103,9 @@ export function extractJSON(text) {
 // 間違うと困る関係。片方のAIしか言っていない場合は検索で事実確認する
 export const RISKY = new Set(["血縁", "師弟", "コンビ"]);
 export const verifyKey = (self, other, cat) => `${norm(self)}|${norm(other)}|${cat}`;
+// verify[キー] は "正しい" などの文字列（古い形式・Claudeが検索なしで判定）か { v, by: "gemini"|"claude" }
+export const verdictOf = (x) => (typeof x === "string" ? x : x?.v);
+export const verdictBy = (x) => (typeof x === "string" ? "claude" : x?.by || "claude");
 
 function mergeRelated(c, self, verify = {}) {
   const srcs = [["claude", c?.claude], ["gemini", c?.gemini]].filter(([, v]) => v && typeof v === "object");
@@ -127,8 +130,8 @@ function mergeRelated(c, self, verify = {}) {
   const list = [];
   for (const e of new Set(rel.values())) {
     const cat = e.categories[0] || "";
-    if (e.sources.size < 2 && RISKY.has(cat)) {
-      const v = verify[verifyKey(self, e.name, cat)];
+    if (e.sources.size < 2) {
+      const v = verdictOf(verify[verifyKey(self, e.name, cat)]);
       if (v === "誤り") continue;                    // 事実確認で誤り → 使わない
       if (cat === "血縁" && v !== "正しい") continue;  // 血縁は確認が取れるまで出さない
       if (v === "正しい") e.verified = true;
@@ -139,20 +142,29 @@ function mergeRelated(c, self, verify = {}) {
 }
 
 // 事実確認がまだの「片方のAIだけが言っている危ない関係」を集める
-export function unverifiedClaims(nodes = {}, verify = {}) {
+// 事実確認がまだの関係を集める。
+// 対象: 好きな人の直接のつながりは全部、その先（2段目）は危ない関係（血縁・師弟・コンビ）だけ。
+// recheck=true なら、検索なしで判定した古い結果も検索で確認し直す
+export function unverifiedClaims(nodes = {}, verify = {}, { favorites = [], recheck = false } = {}) {
+  const favs = new Set(favorites.map(norm));
   const out = [];
   for (const [self, c] of Object.entries(nodes)) {
     const srcs = [c?.claude, c?.gemini].filter((v) => v && typeof v === "object");
+    const isFav = favs.has(norm(self));
     const seen = new Map();
     for (const v of srcs) for (const r of v.related || []) {
-      if (!r?.name || !RISKY.has(r.category)) continue;
-      const k = verifyKey(self, r.name, r.category);
-      const e = seen.get(k) || { self, other: r.name, cat: r.category, relation: r.relation || "", n: 0, key: k };
+      if (!r?.name || !(isFav || RISKY.has(r.category))) continue;
+      const k = verifyKey(self, r.name, r.category || "");
+      const e = seen.get(k) || { self, other: r.name, cat: r.category || "", relation: r.relation || "", n: 0, key: k, risky: RISKY.has(r.category) };
       e.n++; seen.set(k, e);
     }
-    for (const e of seen.values()) if (e.n < 2 && !(e.key in verify)) out.push(e);
+    for (const e of seen.values()) {
+      if (e.n >= 2) continue;
+      if (!(e.key in verify) || (recheck && verdictBy(verify[e.key]) !== "gemini")) out.push(e);
+    }
   }
-  return out;
+  // 危ない関係を先に確認する
+  return out.sort((a, b) => (b.risky ? 1 : 0) - (a.risky ? 1 : 0));
 }
 
 export function buildNetwork(favorites, nodes = {}, opts = {}) {
