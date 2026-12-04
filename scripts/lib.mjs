@@ -91,7 +91,9 @@ export function extractJSON(text) {
   const src = String(text);
   const cands = [];
   for (const m of src.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) cands.push(m[1]);
+  const open = src.match(/```(?:json)?\s*([\s\S]*)$/); if (open) cands.push(open[1]); // 閉じの ``` が無い場合
   cands.push(src);
+  for (const c of [...cands]) { const fixed = c.replace(/,\s*([\]}])/g, "$1").replace(/\/\/[^\n"]*$/gm, ""); if (fixed !== c) cands.push(fixed); }
   for (const t of cands) {
     try { const v = JSON.parse(t.trim()); if (v && typeof v === "object") return v; } catch {}
     for (let i = 0; i < t.length; i++) {
@@ -379,4 +381,14 @@ function applyEdits(people, favSet, get, key, edits) {
   // 1段目のつながりが消えた人を経由する2段目も消す
   const has1 = (name, fav) => people.get(key(name))?.links.some((l) => l.hop === 1 && l.fav === fav);
   for (const [, p] of people) p.links = p.links.filter((l) => l.hop !== 2 || has1(l.from, l.fav));
+}
+
+// [{"i":1,"type":"本名"}, ...] のような返答から、JSONとして読めなくても番号と値を拾う
+export function parseIndexed(text, field) {
+  const arr = extractJSON(text);
+  if (Array.isArray(arr) && arr.length) return arr.map((r) => ({ i: Number(r?.i) || 0, v: String(r?.[field] ?? "") }));
+  const out = [];
+  const re = new RegExp(`"i"\\s*:\\s*(\\d+)\\s*,\\s*"${field}"\\s*:\\s*"([^"]*)"`, "g");
+  for (const m of String(text || "").matchAll(re)) out.push({ i: Number(m[1]), v: m[2] });
+  return out;
 }

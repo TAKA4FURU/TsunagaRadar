@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { stripTags, decodeEntities, aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { parseIndexed, stripTags, decodeEntities, aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -82,7 +82,9 @@ async function geminiOnce(prompt, { search = false, json = false } = {}) {
         const j = await res.json().catch(() => ({}));
         if (res.ok) {
           geminiFails = 0;
-          return (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+          const parts = j.candidates?.[0]?.content?.parts || [];
+          const ans = parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
+          return ans.trim() ? ans : parts.map((p) => p.text || "").join("");
         }
         lastErr = `${model} HTTP ${res.status} ${(j.error?.message || "").slice(0, 160)}`;
         geminiErrors.add(lastErr.slice(0, 120));
@@ -102,12 +104,13 @@ async function claude(prompt) {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": CLAUDE_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 3000, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 8000, messages: [{ role: "user", content: prompt }] }),
       signal: AbortSignal.timeout(90000),
     });
     if (res.status === 429 || res.status === 529 || res.status >= 500) { await sleep(15000 * (i + 1)); continue; }
     const j = await res.json();
     if (!res.ok) throw new Error(`Claude: ${j.error?.message || res.status}`);
+    if (j.stop_reason === "max_tokens") note("  Claudeの返答が長すぎて途中で切れました");
     return (j.content || []).map((c) => c.text || "").join("");
   }
   throw new Error("Claude: 混雑のため応答なし");
@@ -228,11 +231,11 @@ ${lines}
         if (batch.every((c) => c.key in cache.verify)) continue;
         text = await claude(prompt); by = "claude";
       }
-      const arr = extractJSON(text);
-      if (!Array.isArray(arr)) { note(`  AIの返答を読み取れませんでした: ${String(text || "").replace(/\s+/g, " ").slice(0, 120)}`); continue; }
-      for (const r of arr) {
-        const c = batch[(Number(r?.i) || 0) - 1];
-        const vd = String(r?.verdict || "");
+      const items = parseIndexed(text, "verdict");
+      if (!items.length) { note(`  AIの返答を読み取れませんでした: ${String(text || "（空）").replace(/\s+/g, " ").slice(0, 300)}`); continue; }
+      for (const r of items) {
+        const c = batch[r.i - 1];
+        const vd = r.v;
         const v = /誤|違/.test(vd) ? "誤り" : /正し|事実|確認でき/.test(vd) ? "正しい" : /不明|わから|根拠/.test(vd) ? "不明" : "";
         if (c && v) { cache.verify[c.key] = { v, by }; checked++; }
       }
@@ -277,11 +280,11 @@ ${batch.map((b, j) => `${j + 1}. 人物「${b.person}」／別名「${b.alias}�
 次の形のJSON配列だけを返してください: [{"i":1,"type":"旧芸名"}]`;
     try {
       const text = CLAUDE_KEY ? await claude(prompt) : await gemini(prompt, { json: true });
-      const arr = extractJSON(text);
-      if (!Array.isArray(arr)) { note(`  AIの返答を読み取れませんでした: ${String(text || "").replace(/\s+/g, " ").slice(0, 120)}`); continue; }
-      for (const r of arr) {
-        const b = batch[(Number(r?.i) || 0) - 1];
-        const ty = String(r?.type || "");
+      const items = parseIndexed(text, "type");
+      if (!items.length) { note(`  AIの返答を読み取れませんでした: ${String(text || "（空）").replace(/\s+/g, " ").slice(0, 300)}`); continue; }
+      for (const r of items) {
+        const b = batch[r.i - 1];
+        const ty = r.v;
         const type = /本名/.test(ty) ? "本名" : /別人|別の人/.test(ty) ? "別人" : /旧|襲名|前の/.test(ty) ? "旧芸名" : /愛称|略称|ニックネーム|通称/.test(ty) ? "愛称" : /不明|わから/.test(ty) ? "不明" : "";
         if (b && type) { cache.aliasType[b.k] = type; done++; }
       }
@@ -378,12 +381,16 @@ async function fetchTVer(names) {
     try {
       const url = `https://platform-api.tver.jp/service/api/v1/callKeywordSearch?platform_uid=${uid}&platform_token=${token}&keyword=${encodeURIComponent(name)}`;
       const j = JSON.parse(await fetchText(url, { headers: { "x-tver-platform-type": "web", Origin: "https://tver.jp", Referer: "https://tver.jp/" } }));
+      const series = new Set();
       for (const c of j.result?.contents || []) {
         if (c.type !== "episode") continue;
         const x = c.content || {};
+        const sTitle = x.seriesTitle || x.title || "";
+        // 1人あたり最大10シリーズまで（同じシリーズの話は番組名が同じになり、1枚にまとまる）
+        if (!series.has(sTitle)) { if (series.size >= 10) continue; series.add(sTitle); }
         progs.push({
           id: `t-${x.id}`, source: "tver", platform: "TVer（無料配信）", channel: x.broadcasterName || x.productionProviderName || "TVer",
-          title: [x.seriesTitle, x.title].filter(Boolean).join(" "), start: null, end: x.endAt ? new Date(x.endAt * 1000).toISOString() : null,
+          title: sTitle, episode: x.seriesTitle ? x.title || "" : "", start: null, end: x.endAt ? new Date(x.endAt * 1000).toISOString() : null,
           dateLabel: x.broadcastDateLabel || "", performers: "", text: [x.title, x.seriesTitle, name].join(" "), url: `https://tver.jp/episodes/${x.id}`,
           searchedFor: name,
         });
@@ -652,13 +659,14 @@ async function main() {
     if (!byTitle.has(k)) byTitle.set(k, { ...p, airings: [] });
     else {
       const g = byTitle.get(k);
-      g.airings.push({ channel: p.channel, stationId: p.stationId, ft: p.ft, start: p.start, end: p.end, local: p.local, url: p.url, platform: p.platform, source: p.source });
+      g.airings.push({ channel: p.channel, stationId: p.stationId, ft: p.ft, start: p.start, end: p.end, local: p.local, url: p.url, platform: p.platform, source: p.source, dateLabel: p.dateLabel, episode: p.episode });
       if (p.score > g.score) g.score = p.score;
     }
   }
   // 好きな人・趣味の番組は必ず残し、残りの枠を「つながり」の番組で点数順に埋める
   const shows = [...byTitle.values()];
-  const must = shows.filter((g) => g.people.some((x) => x.fav) || (g.hobbyHits || []).some((h) => h.strong)).sort((a, b) => b.score - a.score);
+  // TVerは検索結果に出演の確かな情報が無いので「必ず残す」には入れない（空きがあれば残す）
+  const must = shows.filter((g) => g.source !== "tver" && (g.people.some((x) => x.fav) || (g.hobbyHits || []).some((h) => h.strong))).sort((a, b) => b.score - a.score);
   const rest = shows.filter((g) => !must.includes(g)).sort((a, b) => b.score - a.score);
   const MAX_SHOWS = 1500;
   const keptShows = [...must.slice(0, MAX_SHOWS), ...rest.slice(0, Math.max(0, MAX_SHOWS - must.length))];

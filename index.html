@@ -144,7 +144,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.0"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.1"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -685,12 +685,12 @@ function progCard(p) {
   ].join("");
   const t = p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title);
   const stations = new Set((p.others || []).map((o) => o.channel));
-  const others = p.others?.length ? `<details class="others"><summary>ほかの放送 ${stations.size}局・${p.others.length}回</summary>
-    <ul>${p.others.map((o) => `<li><span class="ot">${o.start ? `${DAYS_SHORT(o.start)} ${hhmm(o.start)}` : esc(o.dateLabel || "")}</span>${openUrl(o) ? `<a href="${esc(openUrl(o)[1])}" target="_blank" rel="noopener">${esc(o.channel)}</a>` : esc(o.channel)}${o.local ? ` <span class="badge af">道内局</span>` : ""}</li>`).join("")}</ul></details>` : "";
+  const others = p.others?.length ? `<details class="others"><summary>${p.source === "tver" ? `ほかの話 ${p.others.length}本` : `ほかの放送 ${stations.size}局・${p.others.length}回`}</summary>
+    <ul>${p.others.map((o) => `<li><span class="ot">${o.start ? `${DAYS_SHORT(o.start)} ${hhmm(o.start)}` : esc(o.dateLabel || "")}${o.episode ? ` ${esc(o.episode)}` : ""}</span>${openUrl(o) ? `<a href="${esc(openUrl(o)[1])}" target="_blank" rel="noopener">${esc(o.channel)}</a>` : esc(o.channel)}${o.local ? ` <span class="badge af">道内局</span>` : ""}</li>`).join("")}</ul></details>` : "";
   return `<div class="card ${p.kind}">
     ${p.pickReason ? `<div class="pick">✨ ${esc(p.pickReason)}</div>` : ""}${whyLine(p)}
     <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
-    <div class="title">${t}</div>${peopleHTML(p)}
+    <div class="title">${t}</div>${p.episode ? `<div class="help" style="margin:-2px 0 6px">${esc(p.episode)}${p.dateLabel ? `（${esc(p.dateLabel)}）` : ""}</div>` : ""}${peopleHTML(p)}
     ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}
     ${openUrl(p) ? `<a class="open" href="${esc(openUrl(p)[1])}" target="_blank" rel="noopener">↗ ${openUrl(p)[0]}</a>` : ""}${others}</div>`;
 }
