@@ -327,9 +327,18 @@ function findHit(prog, key, word) {
 export function matchProgram(prog, index, miss) {
   const all = normKeepLong([prog.title, prog.performers, prog.text].join(" "));
   const tk = miss && miss.size ? titleKey(prog.title) : "";
+  // まず一致した言葉と位置を全部集める
+  const occ = [];
+  for (const e of index.idx) {
+    if (!all.includes(e.key)) continue;
+    for (let i = all.indexOf(e.key); i >= 0; i = all.indexOf(e.key, i + 1)) occ.push({ ...e, s: i, e: i + e.key.length });
+  }
+  // 別の人のより長い名前の一部として出てきたものは除く（例: 「太田光代」の中の「太田光」）
+  const inside = (o) => occ.some((x) => x.person !== o.person && x.key.length > o.key.length && x.s <= o.s && x.e >= o.e);
   const hit = new Map();
-  for (const { key, word, person } of index.idx) {
-    if (hit.has(person.name) || !all.includes(key)) continue;
+  for (const o of occ) {
+    const { key, word, person } = o;
+    if (hit.has(person.name) || inside(o)) continue;
     if (tk && miss.has(`${tk}|${person.name}`)) continue;
     hit.set(person.name, { person, hit: findHit(prog, key, word || person.name) });
   }

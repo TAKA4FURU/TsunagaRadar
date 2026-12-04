@@ -377,10 +377,12 @@ async function fetchTVer(names) {
     uid = r.result?.platform_uid; token = r.result?.platform_token;
     if (!uid) throw new Error("トークンなし");
   } catch (e) { note(`TVer 接続失敗: ${e.message}`); return progs; }
+  const H = { headers: { "x-tver-platform-type": "web", Origin: "https://tver.jp", Referer: "https://tver.jp/" } };
+  const found = new Map(); // id → 番組
   for (const name of names) {
     try {
       const url = `https://platform-api.tver.jp/service/api/v1/callKeywordSearch?platform_uid=${uid}&platform_token=${token}&keyword=${encodeURIComponent(name)}`;
-      const j = JSON.parse(await fetchText(url, { headers: { "x-tver-platform-type": "web", Origin: "https://tver.jp", Referer: "https://tver.jp/" } }));
+      const j = JSON.parse(await fetchText(url, H));
       const series = new Set();
       for (const c of j.result?.contents || []) {
         if (c.type !== "episode") continue;
@@ -388,18 +390,38 @@ async function fetchTVer(names) {
         const sTitle = x.seriesTitle || x.title || "";
         // 1人あたり最大10シリーズまで（同じシリーズの話は番組名が同じになり、1枚にまとまる）
         if (!series.has(sTitle)) { if (series.size >= 10) continue; series.add(sTitle); }
-        progs.push({
-          id: `t-${x.id}`, source: "tver", platform: "TVer（無料配信）", channel: x.broadcasterName || x.productionProviderName || "TVer",
+        if (found.has(x.id)) continue;
+        found.set(x.id, {
+          id: `t-${x.id}`, tverId: x.id, source: "tver", platform: "TVer（無料配信）", channel: x.broadcasterName || x.productionProviderName || "TVer",
           title: sTitle, episode: x.seriesTitle ? x.title || "" : "", start: null, end: x.endAt ? new Date(x.endAt * 1000).toISOString() : null,
-          dateLabel: x.broadcastDateLabel || "", performers: "", text: [x.title, x.seriesTitle, name].join(" "), url: `https://tver.jp/episodes/${x.id}`,
-          searchedFor: name,
+          dateLabel: x.broadcastDateLabel || "", performers: "", text: "", url: `https://tver.jp/episodes/${x.id}`,
         });
       }
     } catch (e) { note(`TVer「${name}」失敗: ${e.message}`); }
-    await sleep(500);
+    await sleep(400);
   }
-  note(`TVer: ${progs.length}件`);
-  return progs;
+  // TVerの検索はあいまいなので、検索結果だけでは出演とみなさない。
+  // 番組の説明文を取ってきて、実際に書かれている名前で照合する（取れなければ番組名・話の題名だけで照合）
+  let ok = 0, ng = 0;
+  for (const p of found.values()) {
+    if (late(TOTAL_DEADLINE - 7 * 60e3)) break;
+    let desc = "";
+    for (const u of [`https://statics.tver.jp/content/episode/${p.tverId}.json`, `https://platform-api.tver.jp/service/api/v1/callEpisode/${p.tverId}?platform_uid=${uid}&platform_token=${token}`]) {
+      try {
+        const j = JSON.parse(await fetchText(u, H, 1));
+        const strs = [];
+        const walk = (v, k) => { if (typeof v === "string" && /description|title|cast|performer|caption|note/i.test(k || "")) strs.push(v); else if (v && typeof v === "object") for (const [kk, vv] of Object.entries(v)) walk(vv, kk); };
+        walk(j);
+        desc = strs.join(" ");
+        if (desc) break;
+      } catch {}
+    }
+    desc ? ok++ : ng++;
+    p.text = desc;
+    await sleep(250);
+  }
+  note(`TVer: ${found.size}件（説明文あり ${ok}件・なし ${ng}件）`);
+  return [...found.values()];
 }
 
 // ---------------- Gガイド（bangumi.org）北海道の地上波 ----------------
