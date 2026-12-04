@@ -238,12 +238,18 @@ export function buildNetwork(favorites, nodes = {}, opts = {}) {
 }
 
 // 照合用の索引: [{key, person}]
+// 普通の言葉として文章によく出てくるので、別名としては使わない
+const GENERIC_WORDS = new Set(["ジャイアント", "ジャンボ", "グレート", "キング", "ビッグ", "ミスター", "ドクター", "マスター", "スーパー", "ザ", "師匠", "先生", "社長", "会長", "名人", "横綱", "大将", "アニキ", "兄貴", "姉さん", "ちゃん", "さん"].map((w) => normKeepLong(w)));
+
 export function buildIndex(people, hobbies = []) {
   const idx = [];
   for (const p of people) {
+    const mainKey = normKeepLong(p.name);
     for (const n of [p.name, ...(p.aliases || [])]) {
       const key = normKeepLong(n);
       if ([...key].length < 3) continue; // 2文字以下は誤検出が多いので使わない
+      if (n !== p.name && mainKey.includes(key)) continue; // 名前の一部だけ（例: ジャイアント馬場→ジャイアント）は使わない
+      if (GENERIC_WORDS.has(key)) continue;
       idx.push({ key, person: p });
     }
   }
