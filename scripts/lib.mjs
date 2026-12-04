@@ -104,6 +104,9 @@ export function extractJSON(text) {
 export const RISKY = new Set(["血縁", "師弟", "コンビ"]);
 export const verifyKey = (self, other, cat) => `${norm(self)}|${norm(other)}|${cat}`;
 // verify[キー] は "正しい" などの文字列（古い形式・Claudeが検索なしで判定）か { v, by: "gemini"|"claude" }
+// 別名の種類（AIが判定）。照合に使うのは「旧芸名」「愛称」だけ。本名・別人・不明は使わない
+export const aliasKey = (person, alias) => `${norm(person)}|${norm(alias)}`;
+export const USABLE_ALIAS = new Set(["旧芸名", "愛称"]);
 export const verdictOf = (x) => (typeof x === "string" ? x : x?.v);
 export const verdictBy = (x) => (typeof x === "string" ? "claude" : x?.by || "claude");
 
@@ -169,6 +172,8 @@ export function unverifiedClaims(nodes = {}, verify = {}, { favorites = [], rech
 
 export function buildNetwork(favorites, nodes = {}, opts = {}) {
   const verify = opts.verify || {};
+  // aliasType が渡されたときは、種類が「旧芸名」「愛称」と判定された別名だけ使う
+  const okAlias = (person, a) => !opts.aliasType || USABLE_ALIAS.has(opts.aliasType[aliasKey(person, a)]);
   const favSet = new Map(favorites.map((f) => [norm(f), f]));
   const people = new Map(); // norm → person
   const alias = new Map();  // 旧名 norm → norm
@@ -184,12 +189,15 @@ export function buildNetwork(favorites, nodes = {}, opts = {}) {
     for (const a of aliases) { const ak = norm(a); if (ak && ak !== k) { p.aliases.add(a); if (!alias.has(ak)) alias.set(ak, k); } }
     return p;
   };
+  const getR = (name, aliases = []) => get(name, aliases.filter((a) => okAlias(name, a)));
   const addInfo = (p, c) => {
     for (const v of [c?.claude, c?.gemini]) {
       if (!v || typeof v !== "object") continue;
       if (!p.description && v.description) p.description = String(v.description);
       if (!p.kind && v.kind) p.kind = String(v.kind);
-      for (const a of [...(v.aliases || []), ...(v.members || [])]) {
+      // メンバー（コンビ・グループの芸名）はそのまま、別名は種類のチェックを通ったものだけ
+      const al = (v.aliases || []).filter((a) => typeof a === "string" && okAlias(p.name, a));
+      for (const a of [...al, ...(v.members || [])]) {
         if (typeof a === "string" && norm(a).length >= 2 && norm(a) !== norm(p.name)) { p.aliases.add(a.trim()); if (!alias.has(norm(a))) alias.set(norm(a), norm(p.name)); }
       }
     }
@@ -208,7 +216,7 @@ export function buildNetwork(favorites, nodes = {}, opts = {}) {
   const hop1 = new Map(); // 人 → [好きな人]
   for (const fav of favorites) {
     for (const e of mergeRelated(nodes[fav], fav, verify).list) {
-      const o = get(e.name, [...e.aliases]);
+      const o = getR(e.name, [...e.aliases]);
       if (o.name === fav) continue;
       o.links.push(linkOf(e, fav, fav, 1));
       if (!o.isFav) { if (!hop1.has(o)) hop1.set(o, new Set()); hop1.get(o).add(fav); }
@@ -221,7 +229,7 @@ export function buildNetwork(favorites, nodes = {}, opts = {}) {
     addInfo(mid, c);
     const favsOfMid = hop1.get(mid) || new Set(mid.links.filter((l) => l.hop === 1).map((l) => l.fav));
     for (const e of mergeRelated(c, name, verify).list) {
-      const o = get(e.name, [...e.aliases]);
+      const o = getR(e.name, [...e.aliases]);
       if (o === mid || o.isFav) continue;
       for (const fav of favsOfMid) {
         if (o.links.some((l) => l.fav === fav && l.hop === 1)) continue; // 直接つながっているなら1段目を優先
@@ -289,20 +297,26 @@ function findHit(prog, key, word) {
   return { word, where: "", snippet: "" };
 }
 
-export function matchProgram(prog, index) {
+// miss = 「人違い」「関係ない」と指定された組み合わせ（"番組名キー|人物名" / "番組名キー|#趣味"）
+export function matchProgram(prog, index, miss) {
   const all = normKeepLong([prog.title, prog.performers, prog.text].join(" "));
+  const tk = miss && miss.size ? titleKey(prog.title) : "";
   const hit = new Map();
   for (const { key, word, person } of index.idx) {
-    if (all.includes(key) && !hit.has(person.name)) hit.set(person.name, { person, hit: findHit(prog, key, word || person.name) });
+    if (hit.has(person.name) || !all.includes(key)) continue;
+    if (tk && miss.has(`${tk}|${person.name}`)) continue;
+    hit.set(person.name, { person, hit: findHit(prog, key, word || person.name) });
   }
-  const hobbies = index.hob.filter((h) => all.includes(h.key)).map((h) => h.hobby);
+  const hobHits = index.hob.filter((h) => all.includes(h.key) && !(tk && miss.has(`${tk}|#${h.hobby}`)));
+  const hobbies = hobHits.map((h) => h.hobby);
   if (!hit.size && !hobbies.length) return null;
   const people = [...hit.values()].map(({ person: p, hit: h }) => ({
     name: p.name, fav: p.isFav, score: p.score, hit: h,
     via: p.isFav ? [] : p.links.slice().sort((a, b) => (a.hop || 1) - (b.hop || 1) || b.strength - a.strength).slice(0, 2).map((l) => ({ fav: l.fav, from: l.from, hop: l.hop || 1, category: l.category, relation: l.relation, confirmed: l.confirmed })),
   }));
+  const hobbyHits = hobHits.map((h) => ({ hobby: h.hobby, ...findHit(prog, h.key, h.hobby) }));
   const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbies.length * 4) * 10) / 10;
-  return { people, hobbies, score, kind: people.some((p) => p.fav) ? "fav" : "discover" };
+  return { people, hobbies, hobbyHits, score, kind: people.some((p) => p.fav) ? "fav" : "discover" };
 }
 
 // 番組名の照合キー（index.html の titleKey と同じ）

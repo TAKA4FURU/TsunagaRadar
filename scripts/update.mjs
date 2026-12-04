@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { verdictOf, unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { aliasKey, verdictOf, unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -116,7 +116,7 @@ const NET_VERSION = 2; // 質問内容を変えたら上げる（作り直しに
 const networkPrompt = (name, hint, count) => `あなたは日本の芸能・お笑い・落語・講談・ラジオ・スポーツ・プロレスに詳しいリサーチャーです。
 「${name}」${hint ? `（${hint}）` : ""}について調べ、次の形のJSONだけを返してください（説明文は不要）。
 
-{"kind":"個人 / コンビ・グループ / その他","description":"誰なのか20字以内（同名の人が複数いる場合は最も有名な人と、その旨）","members":["コンビ・グループの場合のメンバーの芸名"],"aliases":["旧芸名・襲名前の名前・本名・愛称"],"related":[{"name":"人物名（現在の芸名・正式表記）","aliases":["旧芸名・襲名前の名前など"],"category":"師弟","relation":"どういう繋がりか15字以内","strength":3}]}
+{"kind":"個人 / コンビ・グループ / その他","description":"誰なのか20字以内（同名の人が複数いる場合は最も有名な人と、その旨）","members":["コンビ・グループの場合のメンバーの芸名"],"aliases":["旧芸名・襲名前の名前・よく使われる愛称（本名は入れない）"],"related":[{"name":"人物名（現在の芸名・正式表記）","aliases":["旧芸名・襲名前の名前など"],"category":"師弟","relation":"どういう繋がりか15字以内","strength":3}]}
 
 related には繋がりが深い実在の人物（コンビ・グループ名も可）を${count}件。本人が知られていなくても、少し調べればわかる関係を積極的に入れてください。次の観点を必ず全部確認すること:
 - 師弟: 師匠・弟子・兄弟弟子（落語や講談の一門、芸人やレスラーの師匠・付き人時代を含む）
@@ -238,6 +238,53 @@ ${lines}
   }
   const bad = Object.values(cache.verify).filter((v) => verdictOf(v) === "誤り").length;
   note(`事実確認: ${checked}件を確認（これまでに誤りと判定 ${bad}件）${claims.length > checked ? `、残り${claims.length - checked}件は次回` : ""}`);
+}
+
+// AIが返した別名を「旧芸名 / 愛称 / 本名 / 別人 / 不明」に分類する（本名・別人は照合に使わない）
+async function classifyAliases(cache) {
+  cache.aliasType ||= {};
+  if (!CLAUDE_KEY && !GEMINI_KEY) return;
+  const todo = new Map();
+  const add = (person, a) => {
+    if (typeof a !== "string" || !a.trim() || !person) return;
+    const k = aliasKey(person, a);
+    if (!(k in cache.aliasType) && !todo.has(k)) todo.set(k, { person, alias: a.trim(), k });
+  };
+  for (const [self, c] of Object.entries(cache.nodes || {})) {
+    for (const v of [c?.claude, c?.gemini]) {
+      if (!v || typeof v !== "object") continue;
+      (v.aliases || []).forEach((a) => add(self, a));
+      for (const r of v.related || []) (r?.aliases || []).forEach((a) => add(r.name, a));
+    }
+  }
+  const list = [...todo.values()];
+  let done = 0;
+  for (let i = 0; i < list.length; i += 40) {
+    if (late(TOTAL_DEADLINE - 18 * 60e3)) break;
+    const batch = list.slice(i, i + 40);
+    const prompt = `次の「人物」と、その人の「別名」として挙げられた名前について、別名の種類を判定してください。
+${batch.map((b, j) => `${j + 1}. 人物「${b.person}」／別名「${b.alias}」`).join("\n")}
+
+種類:
+- 旧芸名 … 以前の芸名・襲名前の名前・旧グループ名
+- 愛称 … 広く使われているニックネーム・略称
+- 本名 … その人（またはグループのメンバー）の本名
+- 別人 … 実際は別の人物の名前（弟子・師匠・相方など）
+- 不明 … 判断できない
+次の形のJSON配列だけを返してください: [{"i":1,"type":"旧芸名"}]`;
+    try {
+      const text = CLAUDE_KEY ? await claude(prompt) : await gemini(prompt, { json: true });
+      const arr = extractJSON(text);
+      if (!Array.isArray(arr)) continue;
+      for (const r of arr) {
+        const b = batch[(Number(r?.i) || 0) - 1];
+        if (b && ["旧芸名", "愛称", "本名", "別人", "不明"].includes(r.type)) { cache.aliasType[b.k] = r.type; done++; }
+      }
+      await writeEnc("data/network.enc", cache);
+    } catch (e) { note(`別名の判定失敗: ${e.message}`); }
+  }
+  const t = Object.values(cache.aliasType);
+  note(`別名の判定: ${done}件（使う ${t.filter((x) => x === "旧芸名" || x === "愛称").length}件・本名 ${t.filter((x) => x === "本名").length}件・別人 ${t.filter((x) => x === "別人").length}件）${list.length > done ? `、残り${list.length - done}件は次回` : ""}`);
 }
 
 // ---------------- 番組 ----------------
@@ -424,10 +471,12 @@ async function main() {
   const cache = await buildNetworkCache(favorites, hints, await readEnc("data/network.enc", {}));
   await writeEnc("data/network.enc", cache);
 
+  await classifyAliases(cache);
   await verifyRisky(cache, favorites);
   const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
-  const people = buildNetwork(favorites, cache.nodes, { verify: cache.verify || {}, edits: { link: prefs?.items?.link || {}, person: prefs?.items?.person || {} } });
+  const people = buildNetwork(favorites, cache.nodes, { verify: cache.verify || {}, aliasType: cache.aliasType || {}, edits: { link: prefs?.items?.link || {}, person: prefs?.items?.person || {} } });
   const index = buildIndex(people, hobbies);
+  const miss = new Set(Object.entries(prefs?.items?.miss || {}).filter(([, v]) => v.s === "miss").map(([k]) => k));
   const related = people.filter((p) => !p.isFav);
   const topRelated = related.slice(0, 15).map((p) => p.name);
 
@@ -441,13 +490,13 @@ async function main() {
   const seen = new Set();
   for (const p of [...radiko, ...nhk, ...tver, ...ai]) {
     if (seen.has(p.id)) continue;
-    const m = matchProgram(p, index);
+    const m = matchProgram(p, index, miss);
     if (!m) continue;
     seen.add(p.id);
     // 終わった番組は除外（TVerは配信終了日で判定）
     const endT = Date.parse(p.end || "");
     if (endT && endT < Date.now()) continue;
-    const { text, performers, ft, stationId, ...rest } = p;
+    const { text, performers, ...rest } = p;
     programs.push({ ...rest, performers: (performers || "").slice(0, 200), summary: (text || "").slice(0, 160), ...m });
   }
   // 「二度と表示しない」にした番組・ニュースは除く
@@ -458,7 +507,7 @@ async function main() {
   note(`おすすめ番組: ${programs.length}件`);
 
   const news = (await fetchNews([...favorites, ...topRelated, ...hobbies])).map((n) => {
-    const m = matchProgram({ title: n.title, performers: n.searchedFor, text: "" }, index);
+    const m = matchProgram({ title: n.title, performers: n.searchedFor, text: "" }, index, miss);
     return { ...n, ...(m || { people: [], hobbies: [], score: 0, kind: "discover" }) };
   });
   for (let i = news.length - 1; i >= 0; i--) if (bNews.has(news[i].link)) news.splice(i, 1);
