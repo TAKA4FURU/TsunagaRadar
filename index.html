@@ -95,6 +95,13 @@
     align-items: center; box-shadow: 0 6px 20px rgba(0,0,0,.4); max-width: 92vw; }
   .toast button { background: none; border: 0; color: var(--accent); font-weight: 700; font-size: 14px; white-space: nowrap; }
   .toast span { white-space: nowrap; }
+  .modal { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+  .sheet { background: var(--bg); width: 100%; max-width: 560px; max-height: 86vh; overflow: auto; border-radius: 16px 16px 0 0;
+    padding: 16px 14px calc(env(safe-area-inset-bottom) + 20px); border-top: 1px solid var(--line); }
+  .sheet .row select { flex: 1; min-width: 130px; }
+  .x2 { background: none; border: 0; color: var(--sub); font-size: 20px; }
+  .ed { background: none; border: 1px solid var(--line); color: var(--sub); border-radius: 8px; font-size: 12px; padding: 3px 9px; }
+  .addlink { width: 100%; margin: 4px 0 10px; }
   .chip.trash.on { background: #c2410c; border-color: #c2410c; color: #fff; }
 </style>
 </head>
@@ -185,28 +192,30 @@ async function lastRun() {
 
 // ---------- ゴミ箱・二度と表示しない（data/prefs.enc に暗号化して共有） ----------
 // prefs.items["prog"|"news"][キー] = { s: "trash"|"block"|"none", t: タイトル, at: 時刻 }
-const emptyPrefs = () => ({ items: { prog: {}, news: {} } });
+const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {} } });
 function prefState(type, key) { return S.prefs?.items?.[type]?.[key]?.s || "none"; }
 function mergePrefs(a, b) {
   const out = emptyPrefs();
-  for (const type of ["prog", "news"]) {
+  for (const type of ["prog", "news", "link", "person"]) {
     for (const src of [a?.items?.[type] || {}, b?.items?.[type] || {}]) {
       for (const [k, v] of Object.entries(src)) if (!out.items[type][k] || (v.at || 0) > (out.items[type][k].at || 0)) out.items[type][k] = v;
     }
   }
   // 古い記録を整理（戻したもの・ニュースは30日で削除）
   const old = Date.now() - 30 * 86400e3;
-  for (const type of ["prog", "news"]) for (const [k, v] of Object.entries(out.items[type])) {
+  for (const type of ["prog", "news", "link", "person"]) for (const [k, v] of Object.entries(out.items[type])) {
     if ((v.s === "none" || type === "news") && (v.at || 0) < old) delete out.items[type][k];
   }
   return out;
 }
 let prefTimer = null, prefSaving = false;
-function setPref(type, key, state, title) {
-  if (!lsGet(LS.token)) { toast("消すには「⚙設定」でGitHubトークンを入れてください"); return false; }
+function setPref(type, key, state, title, extra = {}) {
+  if (!lsGet(LS.token)) { toast("変更するには「⚙設定」でGitHubトークンを入れてください"); return false; }
   S.prefs ||= emptyPrefs();
+  S.prefs.items[type] ||= {};
   const prev = S.prefs.items[type][key];
-  S.prefs.items[type][key] = { s: state, t: title, at: Date.now() };
+  S.prefs.items[type][key] = { s: state, t: title, at: Date.now(), ...extra };
+  if (type === "link" || type === "person") S.netCache = null;
   clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 1200);
   return prev;
 }
@@ -232,7 +241,7 @@ function toast(msg, undo) {
   const el = document.createElement("div");
   el.className = "toast";
   el.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button>元に戻す</button>` : ""}`;
-  if (undo) el.querySelector("button").onclick = () => { undo(); el.remove(); };
+  if (undo) el.querySelector("button").onclick = () => { undo(); S.netCache = null; el.remove(); };
   document.body.appendChild(el);
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), 5000);
 }
@@ -277,6 +286,133 @@ function doAct(sw, act) {
   render();
   toast(msg, () => { S.prefs.items[type][key] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
 }
+
+// ---------- 手で直したつながりを反映（scripts/lib.mjs の applyEdits と同じ考え方） ----------
+const normName = (s) => String(s || "").normalize("NFKC").toLowerCase().replace(/[\s\u3000・･=＝\-‐－―ー〜~!！?？「」『』（）()【】\[\]"'’”.,、。:：]/g, "");
+function netPeople() {
+  if (S.netCache) return S.netCache;
+  const linkE = S.prefs?.items?.link || {}, personE = S.prefs?.items?.person || {};
+  const removedP = new Set(Object.entries(personE).filter(([, v]) => v?.s === "remove").map(([k]) => normName(k)));
+  const people = (S.data?.people || []).map((p) => ({ ...p, links: p.links.map((l) => ({ ...l, hop: l.hop || 1 })) }));
+  const byName = new Map(people.map((p) => [normName(p.name), p]));
+  const favNames = new Map(people.filter((p) => p.isFav).map((p) => [normName(p.name), p.name]));
+  for (const [k, v] of Object.entries(linkE)) {
+    if (v?.s !== "add") continue;
+    const i = k.lastIndexOf("|"), pn = k.slice(0, i).trim(), fav = favNames.get(normName(k.slice(i + 1)));
+    if (!fav || !pn) continue;
+    let o = byName.get(normName(pn));
+    if (!o) { o = { name: pn, isFav: false, aliases: [], description: "", kind: "", links: [] }; people.push(o); byName.set(normName(pn), o); }
+    if (!o.links.some((l) => l.fav === fav && l.hop === 1)) o.links.push({ fav, from: fav, hop: 1, category: "", relation: "", strength: 2, confirmed: true, manual: true });
+  }
+  for (const p of people) {
+    if (!p.isFav && removedP.has(normName(p.name))) { p.links = []; continue; }
+    p.links = p.links.filter((l) => !(l.hop === 2 && removedP.has(normName(l.from))) && !(l.hop === 1 && linkE[`${p.name}|${l.fav}`]?.s === "remove"));
+    for (const l of p.links) {
+      const v = linkE[`${p.name}|${l.fav}`];
+      if (l.hop === 1 && (v?.s === "edit" || v?.s === "add")) {
+        if (v.category != null) l.category = v.category;
+        if (v.relation != null) l.relation = v.relation;
+        if (Number(v.strength)) l.strength = Number(v.strength);
+        l.confirmed = true; l.manual = true;
+      }
+    }
+  }
+  const has1 = (name, fav) => byName.get(normName(name))?.links.some((l) => l.hop === 1 && l.fav === fav);
+  for (const p of people) p.links = p.links.filter((l) => l.hop !== 2 || has1(l.from, l.fav));
+  for (const p of people) {
+    if (p.isFav) { p.score = 10; continue; }
+    const favs = new Set(p.links.map((l) => l.fav));
+    let sc = p.links.reduce((a, l) => a + l.strength * (l.confirmed ? 1 : 0.6) * (l.hop === 2 ? 0.35 : 1), 0);
+    if (favs.size >= 2) sc *= 1 + 0.25 * Math.min(favs.size - 1, 4);
+    p.score = Math.round(Math.min(sc, 9) * 10) / 10;
+  }
+  S.netCache = people.filter((p) => p.isFav || p.links.length).sort((a, b) => b.score - a.score);
+  return S.netCache;
+}
+// 番組・ニュースの出演者から、消した人・消したつながりを除く
+function cleanItem(item) {
+  const map = new Map(netPeople().map((p) => [p.name, p]));
+  const people = [];
+  for (const x of item.people || []) {
+    const p = map.get(x.name);
+    // 一覧に載っていない人（人数の上限で省いた人）はそのまま。手で消した結果いなくなった人は除く
+    if (!p) { if (!(S.data.people || []).some((q) => q.name === x.name) && S.prefs?.items?.person?.[x.name]?.s !== "remove") people.push(x); continue; }
+    if (x.fav) { people.push(x); continue; }
+    const via = (x.via || []).filter((v) => p.links.some((l) => l.fav === v.fav && (l.hop || 1) === (v.hop || 1) && (!v.from || l.from === v.from)));
+    const best = p.links.slice().sort((a, b) => a.hop - b.hop || b.strength - a.strength).slice(0, 2);
+    people.push({ ...x, via: via.length ? via.map((v) => ({ ...v, ...(p.links.find((l) => l.fav === v.fav && l.hop === (v.hop || 1)) || {}) })) : best });
+  }
+  if (!people.length && !(item.hobbies || []).length) return null;
+  return { ...item, people, kind: people.some((x) => x.fav) ? "fav" : "discover" };
+}
+
+// ---------- 編集画面 ----------
+const CATS = ["師弟", "血縁", "コンビ", "同期", "ライバル", "共演", "事務所", "交友"];
+function modal(html) {
+  closeModal();
+  const el = document.createElement("div");
+  el.className = "modal";
+  el.innerHTML = `<div class="sheet">${html}</div>`;
+  el.addEventListener("click", (e) => { if (e.target === el) closeModal(); });
+  document.body.appendChild(el);
+}
+function closeModal() { document.querySelector(".modal")?.remove(); }
+const catSel = (v) => `<select class="e-cat">${["", ...CATS].map((c) => `<option ${c === (v || "") ? "selected" : ""} value="${c}">${c || "（分類なし）"}</option>`).join("")}</select>`;
+const strSel = (v) => `<select class="e-str">${[1, 2, 3].map((n) => `<option ${Math.round(v || 2) === n ? "selected" : ""} value="${n}">${"●".repeat(n)}${"○".repeat(3 - n)}（${["浅い", "ふつう", "深い"][n - 1]}）</option>`).join("")}</select>`;
+function openEditor(name) {
+  const p = netPeople().find((x) => x.name === name); if (!p) return;
+  const l1 = p.links.filter((l) => l.hop === 1), l2 = p.links.filter((l) => l.hop === 2);
+  modal(`<div class="person"><div class="title" style="margin:0;font-size:18px">${esc(p.name)}</div><button class="x2" data-close>✕</button></div>
+    ${p.description ? `<div class="help">${esc(p.description)}</div>` : ""}
+    ${l1.map((l) => `<div class="card e-row" data-person="${esc(p.name)}" data-fav="${esc(l.fav)}">
+      <div class="meta"><b style="color:var(--text)">${esc(l.fav)}</b> とのつながり ${l.manual ? '<span class="badge">手で修正済み</span>' : l.confirmed ? '<span class="badge">確実</span>' : '<span class="badge ai">要確認</span>'}</div>
+      <div class="row" style="margin-top:8px">${catSel(l.category)}${strSel(l.strength)}</div>
+      <input class="e-rel" style="margin-top:8px" value="${esc(l.relation || "")}" placeholder="関係の説明（例: 落語家時代の師匠）">
+      <div class="row"><button class="btn" data-esave>保存</button><button class="btn sub" data-edel>このつながりを消す</button></div></div>`).join("")}
+    ${l2.length ? `<div class="help" style="margin:10px 2px">その先のつながり: ${l2.map((l) => `${esc(l.from)} 経由（${esc(l.fav)}）`).join("、")}</div>` : ""}
+    <button class="btn sub" style="width:100%;background:#4a1d24;color:#ffc2c9" data-pdel="${esc(p.name)}">この人を完全に消す</button>
+    <div class="help" style="margin-top:8px">手で直した内容は「確実」として扱われ、AIが作り直しても上書きされません。おすすめへの反映は次の更新からです。</div>`);
+}
+function openAdder(fav) {
+  modal(`<div class="person"><div class="title" style="margin:0;font-size:18px">${esc(fav)} とのつながりを追加</div><button class="x2" data-close>✕</button></div>
+    <div class="card e-row" data-fav="${esc(fav)}">
+      <label style="margin-top:0">人物名</label><input class="e-name" placeholder="例）三遊亭円楽">
+      <label>分類と深さ</label><div class="row">${catSel("")}${strSel(2)}</div>
+      <label>関係の説明</label><input class="e-rel" placeholder="例）落語家時代の師匠">
+      <button class="btn" data-eadd>追加</button></div>`);
+}
+function editorClick(t) {
+  if (t.dataset.close != null) return closeModal(), true;
+  const row = t.closest(".e-row");
+  const val = (sel) => row?.querySelector(sel)?.value?.trim() ?? "";
+  if (t.dataset.esave != null) {
+    const { person, fav } = row.dataset;
+    if (setPref("link", `${person}|${fav}`, "edit", `${person}（${fav}）`, { category: val(".e-cat"), relation: val(".e-rel"), strength: Number(val(".e-str")) }) === false) return true;
+    toast("保存しました"); closeModal(); render(); return true;
+  }
+  if (t.dataset.edel != null) {
+    const { person, fav } = row.dataset;
+    const prev = setPref("link", `${person}|${fav}`, "remove", `${person}（${fav}）`); if (prev === false) return true;
+    closeModal(); render();
+    toast("つながりを消しました", () => { S.prefs.items.link[`${person}|${fav}`] = { ...(prev || { s: "none" }), at: Date.now() }; savePrefsSoon(); render(); });
+    return true;
+  }
+  if (t.dataset.pdel) {
+    const name = t.dataset.pdel;
+    const prev = setPref("person", name, "remove", name); if (prev === false) return true;
+    closeModal(); render();
+    toast("消しました", () => { S.prefs.items.person[name] = { ...(prev || { s: "none" }), at: Date.now() }; savePrefsSoon(); render(); });
+    return true;
+  }
+  if (t.dataset.eadd != null) {
+    const name = val(".e-name"), fav = row.dataset.fav;
+    if (!name) { toast("人物名を入れてください"); return true; }
+    if (setPref("link", `${name}|${fav}`, "add", `${name}（${fav}）`, { category: val(".e-cat"), relation: val(".e-rel"), strength: Number(val(".e-str")) }) === false) return true;
+    toast("追加しました"); closeModal(); render(); return true;
+  }
+  return false;
+}
+function savePrefsSoon() { S.netCache = null; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); }
 
 // ---------- 状態 ----------
 const S = { view: "recs", data: null, favs: null, f1: "all", f2: "all", nf: "all", netFocus: "", msg: "" };
@@ -349,7 +485,7 @@ function groupPrograms(list) {
 }
 
 function viaText(v) {
-  const rel = `${v.category ? `<b>${esc(v.category)}</b> ` : ""}${esc(v.relation || "つながり")}${v.confirmed ? "" : "・要確認"}`;
+  const rel = `${v.category ? `<b>${esc(v.category)}</b> ` : ""}${esc(v.relation || "つながり")}${v.manual ? "・✎" : v.confirmed ? "" : "・要確認"}`;
   return v.hop === 2 ? `${esc(v.from)}（${rel}）← ${esc(v.fav)}` : `${esc(v.fav)}（${rel}）`;
 }
 function progCard(p) {
@@ -383,9 +519,10 @@ function viewRecs() {
   const d = S.data; if (!d) return noData();
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
   const inTrash = S.f2 === "trash";
-  const all = groupPrograms(d.programs).filter((p) => prefState("prog", titleKey(p.title)) !== "block");
+  const progs = d.programs.map(cleanItem).filter(Boolean);
+  const all = groupPrograms(progs).filter((p) => prefState("prog", titleKey(p.title)) !== "block");
   const trashN = all.filter((p) => prefState("prog", titleKey(p.title)) === "trash").length;
-  let list = groupPrograms(d.programs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
+  let list = groupPrograms(progs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
     .filter((p) => { const st = prefState("prog", titleKey(p.title)); return inTrash ? st === "trash" : st === "none"; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
   let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
@@ -407,7 +544,7 @@ function viewRecs() {
 function viewNews() {
   const d = S.data; if (!d) return noData();
   const inTrash = S.nf === "trash";
-  const visible = d.news.filter((n) => prefState("news", n.link) !== "block");
+  const visible = d.news.map(cleanItem).filter(Boolean).filter((n) => prefState("news", n.link) !== "block");
   const trashN = visible.filter((n) => prefState("news", n.link) === "trash").length;
   const list = visible.filter((n) => inTrash ? prefState("news", n.link) === "trash" : prefState("news", n.link) === "none" && (S.nf === "all" || n.kind === S.nf));
   let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
@@ -420,31 +557,32 @@ function viewNews() {
 
 function viewNet() {
   const d = S.data; if (!d) return noData();
-  const favs = d.people.filter((p) => p.isFav);
+  const net = netPeople();
+  const favs = net.filter((p) => p.isFav);
   let h = `<select id="netFocus"><option value="">全体（複数の好きな人とつながる人を中心に）</option>${favs.map((f) => `<option ${S.netFocus === f.name ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>
     <div class="help" style="margin:6px 2px">${S.netFocus ? "●オレンジ＝本人　●緑＝直接のつながり（1段目）　●青＝その先のつながり（2段目）" : "●オレンジ＝好きな人　●緑＝つながりのある人"}<br>太い線＝2つのAIが一致、点線＝片方だけ（要確認）。丸をタップするとその人を中心に表示</div>
     <svg id="graph"></svg>`;
   if (S.netFocus) {
     const f = favs.find((x) => x.name === S.netFocus);
     if (f) h += `<div class="card fav"><div class="title">${esc(f.name)}</div><div class="help">${esc(f.description || "")}${f.aliases?.length ? `<br>別名・メンバー: ${esc(f.aliases.join("、"))}` : ""}</div></div>`;
-    const hop1 = d.people.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus && (l.hop || 1) === 1));
-    const hop2 = d.people.filter((p) => !p.isFav && !hop1.includes(p) && p.links.some((l) => l.fav === S.netFocus && l.hop === 2));
+    const hop1 = net.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus && (l.hop || 1) === 1));
+    const hop2 = net.filter((p) => !p.isFav && !hop1.includes(p) && p.links.some((l) => l.fav === S.netFocus && l.hop === 2));
     const CAT = ["師弟", "血縁", "コンビ", "同期", "ライバル", "共演", "事務所", "交友"];
     const catOf = (p) => p.links.find((l) => l.fav === S.netFocus && (l.hop || 1) === 1)?.category || "その他";
-    h += `<h2>直接のつながり（${hop1.length}人）</h2>`;
+    h += `<h2>直接のつながり（${hop1.length}人）</h2><button class="btn sub addlink" data-addlink="${esc(S.netFocus)}">＋ つながりを手で追加</button>`;
     for (const c of [...CAT, "その他"]) {
       const g = hop1.filter((p) => (CAT.includes(catOf(p)) ? catOf(p) : "その他") === c);
       if (g.length) h += `<div class="help" style="margin:10px 2px 4px"><b>${esc(c)}</b></div>` + g.map((p) => personCard(p, S.netFocus, 1)).join("");
     }
     if (hop2.length) h += `<h2>その先のつながり（${hop2.length}人）</h2>` + hop2.slice(0, 60).map((p) => personCard(p, S.netFocus, 2)).join("");
   } else {
-    h += `<h2>注目の人（あなたの好きな人と深くつながる人）</h2>` + d.people.filter((p) => !p.isFav).slice(0, 40).map((p) => personCard(p)).join("");
+    h += `<h2>注目の人（あなたの好きな人と深くつながる人）</h2>` + net.filter((p) => !p.isFav).slice(0, 40).map((p) => personCard(p)).join("");
   }
   return h;
 }
 function personCard(p, only, hop) {
   const links = p.links.filter((l) => (!only || l.fav === only) && (!hop || (l.hop || 1) === hop));
-  return `<div class="card discover"><div class="person"><div class="title" style="margin:0">${esc(p.name)}</div><div class="score">関連度 ${p.score}</div></div>
+  return `<div class="card discover"><div class="person"><div class="title" style="margin:0">${esc(p.name)}</div><div style="display:flex;gap:8px;align-items:center"><div class="score">関連度 ${p.score}</div><button class="ed" data-edit="${esc(p.name)}">✎ 編集</button></div></div>
     ${p.description ? `<div class="help">${esc(p.description)}</div>` : ""}
     <div class="via">${links.slice(0, 4).map((l) => viaText({ ...l, hop: l.hop || 1 })).join("<br>")}</div></div>`;
 }
@@ -454,7 +592,7 @@ function drawGraph() {
   const svg = $("#graph"); if (!svg || !S.data) return;
   const W = svg.clientWidth || 360, H = svg.clientHeight || 480;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const all = S.data.people;
+  const all = netPeople();
   let nodes, edges = [];
   if (S.netFocus) {
     const h1 = all.filter((p) => !p.isFav && p.links.some((l) => l.fav === S.netFocus && (l.hop || 1) === 1)).slice(0, 24);
@@ -562,10 +700,15 @@ function viewSettings() {
 function blockedHTML() {
   const rows = [];
   for (const type of ["prog", "news"]) for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "block") rows.push({ type, k, v });
-  if (!rows.length) return "";
+  const nrows = [];
+  for (const type of ["person", "link"]) for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "remove") nrows.push({ type, k, v });
+  const nh = nrows.length ? `<h2>消した人・つながり（${nrows.length}件）</h2>` + nrows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+    <div><span class="badge">${type === "person" ? "人" : "つながり"}</span> ${esc(v.t || k)}</div>
+    <button class="btn sub" style="margin:0;padding:6px 12px;font-size:13px" data-unblock="${esc(type)}|${esc(k)}">戻す</button></div>`).join("") : "";
+  if (!rows.length) return nh;
   return `<h2>二度と表示しない（${rows.length}件）</h2>` + rows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
     <div><span class="badge">${type === "prog" ? "番組" : "ニュース"}</span> ${esc(v.t || k)}</div>
-    <button class="btn sub" style="margin:0;padding:6px 12px;font-size:13px" data-unblock="${esc(type)}|${esc(k)}">戻す</button></div>`).join("");
+    <button class="btn sub" style="margin:0;padding:6px 12px;font-size:13px" data-unblock="${esc(type)}|${esc(k)}">戻す</button></div>`).join("") + nh;
 }
 async function refreshRunInfo() {
   const el = $("#runInfo"); if (!el) return;
@@ -581,11 +724,14 @@ async function refreshRunInfo() {
 // ---------- 操作 ----------
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button, g[data-name]"); if (!t) return;
+  if (t.closest(".modal") && editorClick(t)) return;
+  if (t.dataset.edit) { openEditor(t.dataset.edit); return; }
+  if (t.dataset.addlink) { openAdder(t.dataset.addlink); return; }
   if (t.dataset.act) { const sw = t.closest(".sw"); if (sw) { e.preventDefault(); doAct(sw, t.dataset.act); } return; }
   if (t.dataset.unblock) { const [type, ...rest] = t.dataset.unblock.split("|"); const key = rest.join("|"); setPref(type, key, "none", S.prefs.items[type][key]?.t); render(); toast("元に戻しました"); return; }
   if (t.dataset.v) { S.view = t.dataset.v; S.msg = ""; render(); if (S.view === "settings") refreshRunInfo(); window.scrollTo(0, 0); return; }
   if (t.dataset.chip) { S[t.dataset.chip] = t.dataset.val; render(); return; }
-  if (t.dataset.name) { if (S.data.people.find((p) => p.name === t.dataset.name)?.isFav) { S.netFocus = t.dataset.name; render(); } return; }
+  if (t.dataset.name) { if (netPeople().find((p) => p.name === t.dataset.name)?.isFav) { S.netFocus = t.dataset.name; render(); } return; }
   try {
     if (t.id === "saveFavs") {
       const lines = (s) => [...new Set(s.split(/\n|、|,/).map((x) => x.trim()).filter(Boolean))];
@@ -618,6 +764,7 @@ async function load() {
     S.favs = fTxt ? await decryptJSON(fTxt, pass) : null;
     S.data = rTxt ? await decryptJSON(rTxt, pass) : null;
     S.prefs = mergePrefs(pTxt ? await decryptJSON(pTxt, pass) : null, S.prefs);
+    S.netCache = null;
   } catch { throw new Error("合言葉が違うようです"); }
 }
 

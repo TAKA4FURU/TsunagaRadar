@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { unverifiedClaims, titleKey, norm, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -121,7 +121,7 @@ const networkPrompt = (name, hint, count) => `あなたは日本の芸能・お�
 related には繋がりが深い実在の人物（コンビ・グループ名も可）を${count}件。本人が知られていなくても、少し調べればわかる関係を積極的に入れてください。次の観点を必ず全部確認すること:
 - 師弟: 師匠・弟子・兄弟弟子（落語や講談の一門、芸人やレスラーの師匠・付き人時代を含む）
   例）伊集院光 → 三遊亭円楽（6代目、旧名 三遊亭楽太郎。伊集院は元弟子）
-- 血縁: 親・子・兄弟姉妹・配偶者・親戚
+- 血縁: 親・子・兄弟姉妹・配偶者・親戚（公表されている事実だけ。名字が同じ・顔が似ている・仲が良いだけで血縁にしないこと）
 - コンビ: 相方・元相方・グループのメンバー
 - 同期: 養成所・入門・デビューが同期
 - ライバル
@@ -149,7 +149,7 @@ async function askNetwork(name, hint, count) {
 // cache = { version, nodes: { 名前: {claude, gemini, builtAt, hint, hop} } }
 // 1段目: 好きな人本人に聞く。2段目: 本人と特に深い人（各5人）にも聞いて、その先のつながりを作る
 async function buildNetworkCache(favorites, hints, cache) {
-  if (!cache || cache.version !== NET_VERSION) cache = { version: NET_VERSION, nodes: {} };
+  if (!cache || cache.version !== NET_VERSION) cache = { version: NET_VERSION, nodes: {}, verify: {} };
   const nodes = cache.nodes;
   const now = Date.now();
   const isFresh = (c, hint) => c && c.builtAt && now - c.builtAt < NETWORK_MAX_AGE_DAYS * 86400e3 && (c.hint || "") === (hint || "") && (c.claude || c.gemini);
@@ -195,6 +195,42 @@ async function buildNetworkCache(favorites, hints, cache) {
   const keep = new Set([...favorites, ...[...seeds.values()].map((e) => e.name)]);
   for (const k of Object.keys(nodes)) if (!keep.has(k)) delete nodes[k];
   return cache;
+}
+
+// 片方のAIだけが言っている血縁・師弟・コンビの関係を、検索で事実確認する
+async function verifyRisky(cache) {
+  cache.verify ||= {};
+  const claims = unverifiedClaims(cache.nodes, cache.verify);
+  if (!claims.length) return;
+  let checked = 0;
+  for (let i = 0; i < claims.length; i += 12) {
+    if (late(TOTAL_DEADLINE - 16 * 60e3)) break;
+    const batch = claims.slice(i, i + 12);
+    const lines = batch.map((c, j) => `${j + 1}. 「${c.self}」と「${c.other}」は「${c.cat}」の関係（${c.relation}）`).join("\n");
+    const prompt = `次の人物関係が事実かどうか確認してください。
+${lines}
+
+判定:
+- 正しい … 公表された事実として確認できる
+- 誤り … 事実と異なる（例: 実際は兄弟ではない、師匠が別の人）
+- 不明 … 確かな根拠が見つからない
+「血縁」は、実の家族・親戚であることが公表されている場合だけ「正しい」。名字が同じ・似ているだけ、仲が良いだけは「誤り」。
+次の形のJSON配列だけを返してください: [{"i":1,"verdict":"正しい"}]`;
+    try {
+      let text = null;
+      if (GEMINI_KEY && !geminiOff) text = await gemini(prompt, { search: true }).catch(() => null);
+      if (!text && CLAUDE_KEY) text = await claude(prompt);
+      const arr = extractJSON(text);
+      if (!Array.isArray(arr)) continue;
+      for (const r of arr) {
+        const c = batch[(Number(r?.i) || 0) - 1];
+        if (c && ["正しい", "誤り", "不明"].includes(r.verdict)) { cache.verify[c.key] = r.verdict; checked++; }
+      }
+      await writeEnc("data/network.enc", cache);
+    } catch (e) { note(`事実確認失敗: ${e.message}`); }
+  }
+  const bad = Object.values(cache.verify).filter((v) => v === "誤り").length;
+  note(`事実確認: ${checked}件を確認（これまでに誤りと判定 ${bad}件）${claims.length > checked ? `、残り${claims.length - checked}件は次回` : ""}`);
 }
 
 // ---------------- 番組 ----------------
@@ -381,7 +417,9 @@ async function main() {
   const cache = await buildNetworkCache(favorites, hints, await readEnc("data/network.enc", {}));
   await writeEnc("data/network.enc", cache);
 
-  const people = buildNetwork(favorites, cache.nodes);
+  await verifyRisky(cache);
+  const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
+  const people = buildNetwork(favorites, cache.nodes, { verify: cache.verify || {}, edits: { link: prefs?.items?.link || {}, person: prefs?.items?.person || {} } });
   const index = buildIndex(people, hobbies);
   const related = people.filter((p) => !p.isFav);
   const topRelated = related.slice(0, 15).map((p) => p.name);
@@ -406,7 +444,6 @@ async function main() {
     programs.push({ ...rest, performers: (performers || "").slice(0, 200), summary: (text || "").slice(0, 160), ...m });
   }
   // 「二度と表示しない」にした番組・ニュースは除く
-  const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
   const blocked = (type) => new Set(Object.entries(prefs?.items?.[type] || {}).filter(([, v]) => v.s === "block").map(([k]) => k));
   const bProg = blocked("prog"), bNews = blocked("news");
   for (let i = programs.length - 1; i >= 0; i--) if (bProg.has(titleKey(programs[i].title))) programs.splice(i, 1);

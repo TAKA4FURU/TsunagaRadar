@@ -100,7 +100,11 @@ export function extractJSON(text) {
 // ---- 人物ネットワーク ----
 // nodes[名前] = { claude: {...}, gemini: {...}, hop }
 // 2つのAIの答えをまとめる → [{name, aliases, relations, category, strength, sources}]
-function mergeRelated(c, self) {
+// 間違うと困る関係。片方のAIしか言っていない場合は検索で事実確認する
+export const RISKY = new Set(["血縁", "師弟", "コンビ"]);
+export const verifyKey = (self, other, cat) => `${norm(self)}|${norm(other)}|${cat}`;
+
+function mergeRelated(c, self, verify = {}) {
   const srcs = [["claude", c?.claude], ["gemini", c?.gemini]].filter(([, v]) => v && typeof v === "object");
   const rel = new Map();
   for (const [src, v] of srcs) {
@@ -120,10 +124,39 @@ function mergeRelated(c, self) {
       for (const k of keys) rel.set(k, e);
     }
   }
-  return { srcs, list: [...new Set(rel.values())] };
+  const list = [];
+  for (const e of new Set(rel.values())) {
+    const cat = e.categories[0] || "";
+    if (e.sources.size < 2 && RISKY.has(cat)) {
+      const v = verify[verifyKey(self, e.name, cat)];
+      if (v === "誤り") continue;                    // 事実確認で誤り → 使わない
+      if (cat === "血縁" && v !== "正しい") continue;  // 血縁は確認が取れるまで出さない
+      if (v === "正しい") e.verified = true;
+    }
+    list.push(e);
+  }
+  return { srcs, list };
 }
 
-export function buildNetwork(favorites, nodes = {}) {
+// 事実確認がまだの「片方のAIだけが言っている危ない関係」を集める
+export function unverifiedClaims(nodes = {}, verify = {}) {
+  const out = [];
+  for (const [self, c] of Object.entries(nodes)) {
+    const srcs = [c?.claude, c?.gemini].filter((v) => v && typeof v === "object");
+    const seen = new Map();
+    for (const v of srcs) for (const r of v.related || []) {
+      if (!r?.name || !RISKY.has(r.category)) continue;
+      const k = verifyKey(self, r.name, r.category);
+      const e = seen.get(k) || { self, other: r.name, cat: r.category, relation: r.relation || "", n: 0, key: k };
+      e.n++; seen.set(k, e);
+    }
+    for (const e of seen.values()) if (e.n < 2 && !(e.key in verify)) out.push(e);
+  }
+  return out;
+}
+
+export function buildNetwork(favorites, nodes = {}, opts = {}) {
+  const verify = opts.verify || {};
   const favSet = new Map(favorites.map((f) => [norm(f), f]));
   const people = new Map(); // norm → person
   const alias = new Map();  // 旧名 norm → norm
@@ -154,7 +187,7 @@ export function buildNetwork(favorites, nodes = {}) {
     category: [...new Set(e.categories)][0] || "",
     relation: [...new Set(e.relations)].slice(0, 2).join(" / "),
     strength: Math.round((e.strengths.reduce((a, b) => a + b, 0) / e.strengths.length) * 10) / 10,
-    confirmed: e.sources.size >= 2,
+    confirmed: e.sources.size >= 2 || !!e.verified,
   });
 
   // 好きな人を先に登録
@@ -162,7 +195,7 @@ export function buildNetwork(favorites, nodes = {}) {
   // 1段目
   const hop1 = new Map(); // 人 → [好きな人]
   for (const fav of favorites) {
-    for (const e of mergeRelated(nodes[fav], fav).list) {
+    for (const e of mergeRelated(nodes[fav], fav, verify).list) {
       const o = get(e.name, [...e.aliases]);
       if (o.name === fav) continue;
       o.links.push(linkOf(e, fav, fav, 1));
@@ -175,7 +208,7 @@ export function buildNetwork(favorites, nodes = {}) {
     const mid = get(name);
     addInfo(mid, c);
     const favsOfMid = hop1.get(mid) || new Set(mid.links.filter((l) => l.hop === 1).map((l) => l.fav));
-    for (const e of mergeRelated(c, name).list) {
+    for (const e of mergeRelated(c, name, verify).list) {
       const o = get(e.name, [...e.aliases]);
       if (o === mid || o.isFav) continue;
       for (const fav of favsOfMid) {
@@ -184,6 +217,8 @@ export function buildNetwork(favorites, nodes = {}) {
       }
     }
   }
+  // 手で直した内容（data/prefs.enc の link / person）を反映
+  applyEdits(people, favSet, get, key, opts.edits || {});
   // 点数
   const list = [];
   for (const [, p] of people) {
@@ -236,4 +271,34 @@ export function matchProgram(prog, index) {
 export function titleKey(t) {
   return String(t || "").normalize("NFKC").replace(/[【\[（(][^】\]）)]*(再|再放送|ネット|録音|新|終)[^】\]）)]*[】\]）)]/g, "")
     .replace(/[\s　・「」『』!！?？]/g, "").toLowerCase();
+}
+
+// edits = { link: {"人|好きな人": {s:"remove"|"edit"|"add"|"none", category, relation, strength}}, person: {名前: {s:"remove"|"none"}} }
+function applyEdits(people, favSet, get, key, edits) {
+  const linkE = edits.link || {}, personE = edits.person || {};
+  const removedP = new Set(Object.entries(personE).filter(([, v]) => v?.s === "remove").map(([k]) => norm(k)));
+  for (const [k, v] of Object.entries(linkE)) {
+    if (v?.s !== "add") continue;
+    const i = k.lastIndexOf("|"), pn = k.slice(0, i), fav = favSet.get(norm(k.slice(i + 1)));
+    if (!fav || !pn.trim()) continue;
+    const o = get(pn.trim());
+    if (o.name === fav) continue;
+    if (!o.links.some((l) => l.fav === fav && l.hop === 1)) o.links.push({ fav, from: fav, hop: 1, category: "", relation: "", strength: 2, confirmed: true, manual: true });
+  }
+  for (const [, p] of people) {
+    if (!p.isFav && removedP.has(norm(p.name))) { p.links = []; continue; }
+    p.links = p.links.filter((l) => !(l.hop === 2 && removedP.has(norm(l.from))) && !(l.hop === 1 && linkE[`${p.name}|${l.fav}`]?.s === "remove"));
+    for (const l of p.links) {
+      const v = linkE[`${p.name}|${l.fav}`];
+      if (l.hop === 1 && (v?.s === "edit" || v?.s === "add")) {
+        if (v.category != null) l.category = v.category;
+        if (v.relation != null) l.relation = v.relation;
+        if (Number(v.strength)) l.strength = Number(v.strength);
+        l.confirmed = true; l.manual = true;
+      }
+    }
+  }
+  // 1段目のつながりが消えた人を経由する2段目も消す
+  const has1 = (name, fav) => people.get(key(name))?.links.some((l) => l.hop === 1 && l.fav === fav);
+  for (const [, p] of people) p.links = p.links.filter((l) => l.hop !== 2 || has1(l.from, l.fav));
 }
