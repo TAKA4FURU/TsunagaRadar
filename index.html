@@ -40,6 +40,9 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-bottom: 8px; }
   .card.fav { border-left: 4px solid var(--fav); }
   .card.discover { border-left: 4px solid var(--disc); }
+  .card.mention { border-left: 4px solid #5b6680; }
+  .why { font-size: 14px; font-weight: 700; margin: 0 0 4px; padding-right: 26px; line-height: 1.45; }
+  .why.fav { color: #ffb3a1; } .why.discover { color: #8ee9df; } .why.mention { color: var(--sub); font-weight: 600; }
   .meta { font-size: 12px; color: var(--sub); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .badge { font-size: 11px; border-radius: 5px; padding: 1px 6px; background: var(--panel2); color: var(--sub); }
   .badge.ai { background: #4a3f12; color: var(--warn); }
@@ -530,8 +533,15 @@ function groupPrograms(list) {
     const rep = items.slice().sort((a, b) => keyRank(a) - keyRank(b) || (b.local ? 1 : 0) - (a.local ? 1 : 0) || (a.start || "9").localeCompare(b.start || "9"))[0];
     // 出演者・趣味はグループ全体から集める
     const people = new Map(), hobbies = new Set();
-    for (const it of items) { (it.people || []).forEach((x) => people.has(x.name) || people.set(x.name, x)); (it.hobbies || []).forEach((h) => hobbies.add(h)); }
-    groups.push({ ...rep, keys: [...keys], people: [...people.values()], hobbies: [...hobbies], kind: [...people.values()].some((x) => x.fav) ? "fav" : rep.kind,
+    for (const it of items) {
+      (it.people || []).forEach((x) => {
+        const y = appears(x, it) ? { ...x, _appear: true } : x;
+        if (!people.has(x.name) || (y._appear && !people.get(x.name)._appear)) people.set(x.name, y);
+      });
+      (it.hobbies || []).forEach((h) => hobbies.add(h));
+    }
+    const pl = [...people.values()];
+    groups.push({ ...rep, keys: [...keys], people: pl, hobbies: [...hobbies], kind: whyKind(pl),
       summary: rep.summary?.trim() ? rep.summary : (items.find((x) => x.summary?.trim())?.summary || ""), others: items.filter((x) => x !== rep) });
   }
   return groups;
@@ -546,6 +556,39 @@ function viaText(v) {
   const rel = `${v.category ? `<b>${esc(v.category)}</b> ` : ""}${esc(v.relation || "つながり")}${v.manual ? "・✎" : v.confirmed ? "" : "・要確認"}`;
   return v.hop === 2 ? `${esc(v.from)}（${rel}）← ${esc(v.fav)}` : `${esc(v.fav)}（${rel}）`;
 }
+// その人が「出演」しているか（番組名・出演者欄で見つかった）。説明文だけなら「名前が出てくるだけ」
+function appears(x, item) {
+  if (x._appear) return true;
+  if (item && (item.source === "tver" || item.aiFound)) return true; // TVer検索・AI検索は出演者として見つけたもの
+  const w = x.hit?.where;
+  return !w || w === "番組名" || w === "出演者"; // 一致情報が無い古いデータは出演として扱う
+}
+function whyKind(pl) {
+  if (pl.some((x) => x.fav && appears(x))) return "fav";
+  if (pl.some((x) => !x.fav && appears(x))) return "discover";
+  return "mention";
+}
+const CAT_WORD = { 師弟: "師弟関係", 血縁: "親族", コンビ: "コンビ", 同期: "同期", ライバル: "ライバル", 共演: "共演", 事務所: "同じ事務所", 交友: "交友" };
+function relPhrase(x) {
+  const v = (x.via || [])[0];
+  if (!v) return "";
+  if ((v.hop || 1) === 2) return `（${esc(v.from)}経由で${esc(v.fav)}とつながり）`;
+  return `（${esc(v.fav)}と${esc(CAT_WORD[v.category] || "つながり")}）`;
+}
+function whyLine(p) {
+  const pl = p.people || [];
+  const names = (arr) => arr.slice(0, 2).map((x) => esc(x.name)).join("、") + (arr.length > 2 ? ` ほか${arr.length - 2}人` : "");
+  const favA = pl.filter((x) => x.fav && appears(x));
+  if (favA.length) return `<div class="why fav">★ ${names(favA)}が出演</div>`;
+  const relA = pl.filter((x) => !x.fav && appears(x)).sort((a, b) => (b.score || 0) - (a.score || 0));
+  if (relA.length) return `<div class="why discover">🔗 ${esc(relA[0].name)}${relA.length > 1 ? ` ほか${relA.length - 1}人` : ""}が出演${relPhrase(relA[0])}</div>`;
+  if (pl.length) {
+    const m = pl.slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (b.score || 0) - (a.score || 0));
+    return `<div class="why mention">💬 番組説明に${names(m)}の名前あり</div>`;
+  }
+  if ((p.hobbies || []).length) return `<div class="why mention">🏷 ${esc(p.hobbies.join("、"))}に関する番組</div>`;
+  return "";
+}
 function progCard(p) {
   const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
   const badges = [
@@ -559,6 +602,7 @@ function progCard(p) {
   const others = p.others?.length ? `<details class="others"><summary>ほかの放送 ${stations.size}局・${p.others.length}回</summary>
     <ul>${p.others.map((o) => `<li><span class="ot">${o.start ? `${DAYS_SHORT(o.start)} ${hhmm(o.start)}` : esc(o.dateLabel || "")}</span>${o.url ? `<a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.channel)}</a>` : esc(o.channel)}${o.local ? ` <span class="badge af">道内局</span>` : ""}</li>`).join("")}</ul></details>` : "";
   return `<div class="card ${p.kind}">
+    ${whyLine(p)}
     <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
     <div class="title">${t}</div>${peopleHTML(p)}
     ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}${others}</div>`;
@@ -583,7 +627,7 @@ function viewRecs() {
   let list = groupPrograms(progs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
     .filter((p) => { const st = groupState(p); return inTrash ? st === "trash" : st === "none"; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
-  let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
+  let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["mention", "💬名前のみ"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
   if (inTrash) h += `<div class="help" style="margin:0 2px 8px">ゴミ箱の番組は、来週以降もここにだけ表示されます。左にスライドすると「元に戻す」「二度と表示しない」を選べます。</div>`;
   if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "この条件の番組はありません"}</div>`;
