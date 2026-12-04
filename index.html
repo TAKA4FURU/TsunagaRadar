@@ -102,6 +102,8 @@
   .x2 { background: none; border: 0; color: var(--sub); font-size: 20px; }
   .ed { background: none; border: 1px solid var(--line); color: var(--sub); border-radius: 8px; font-size: 12px; padding: 3px 9px; }
   .addlink { width: 100%; margin: 4px 0 10px; }
+  .hit { font-size: 11px; color: var(--sub); margin-top: 4px; line-height: 1.6; opacity: .85; }
+  .hit mark { background: rgba(255,181,71,.25); color: var(--accent); border-radius: 3px; padding: 0 2px; }
   .chip.trash.on { background: #c2410c; border-color: #c2410c; color: #fff; }
 </style>
 </head>
@@ -280,11 +282,12 @@ function closeSw(sw) { sw.classList.remove("open"); sw.querySelector(".card").st
 function doAct(sw, act) {
   const { type, key, title } = sw.dataset;
   if (act === "menu") return sw.classList.contains("open") ? closeSw(sw) : openSw(sw);
-  const prev = setPref(type, key, act, title);
-  if (prev === false) return closeSw(sw);
+  const keys = key.split("\u0001");
+  const prevs = keys.map((k) => [k, S.prefs?.items?.[type]?.[k]]);
+  if (keys.map((k) => setPref(type, k, act, title)).includes(false)) return closeSw(sw);
   const msg = { trash: "ゴミ箱に移しました", block: "二度と表示しないようにしました", none: "元に戻しました" }[act];
   render();
-  toast(msg, () => { S.prefs.items[type][key] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
+  toast(msg, () => { for (const [k, prev] of prevs) S.prefs.items[type][k] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
 }
 
 // ---------- 手で直したつながりを反映（scripts/lib.mjs の applyEdits と同じ考え方） ----------
@@ -448,7 +451,12 @@ function peopleHTML(item) {
   const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(h)}</span>`);
   const via = (item.people || []).filter((p) => !p.fav && p.via?.length).slice(0, 3).map((p) =>
     `${esc(p.name)} ← ${p.via.map(viaText).join("、")}`);
-  return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}`;
+  const hits = (item.people || []).filter((p) => p.hit?.word).slice(0, 3).map((p) => {
+    const h = p.hit;
+    const snip = h.snippet ? `：…${esc(h.snippet).replace(esc(h.word), `<mark>${esc(h.word)}</mark>`)}…` : "";
+    return `「${esc(h.word)}」${h.where ? `（${esc(h.where)}）` : ""}${snip}${h.word !== p.name ? ` → ${esc(p.name)}` : ""}`;
+  });
+  return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}${hits.length ? `<div class="hit">🔎 一致：${hits.join("<br>　　　 ")}</div>` : ""}`;
 }
 
 // 本家（キー局）の判定。上ほど優先
@@ -462,26 +470,76 @@ function titleKey(t) {
 const DAYS_SHORT = (iso) => { const d = jst(iso); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}(${WD[d.getUTCDay()]})`; };
 
 // 同じ番組名を1枚にまとめる。代表 = 本家の局の次の放送 → 道内局 → いちばん早い放送
+// 番号違い（(1)(2)、第1部、前編など）を取り除いた番組名
+function coreKey(t) {
+  let k = titleKey(t), prev;
+  do {
+    prev = k;
+    k = k.replace(/(\((\d+|[①-⑳]|第\d+部|\d+部|前編|後編|前半|後半|part\d+)\)|[①-⑳]|第\d+部|\d+部|前編|後編|前半|後半|part\d+)$/i, "");
+  } while (k !== prev && k.length > 2);
+  return k;
+}
+// 番組名の似ている度合い（2文字ずつの重なり）
+function titleSim(a, b) {
+  if (!a || !b) return 0;
+  if (a.length >= 4 && b.includes(a) || b.length >= 4 && a.includes(b)) return 1;
+  const bg = (s) => { const set = new Set(); for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2)); return set; };
+  const A = bg(a), B = bg(b); let n = 0; A.forEach((x) => B.has(x) && n++);
+  return n / Math.max(1, Math.min(A.size, B.size));
+}
+
+// 同じ番組を1枚にまとめる。代表 = 本家の局の次の放送 → 道内局 → いちばん早い放送
 function groupPrograms(list) {
   const now = Date.now();
+  // 1) 番号違いを除いた番組名でまとめる
   const m = new Map();
   for (const p of list) {
     if (p.end && Date.parse(p.end) < now) continue;
-    const k = titleKey(p.title) || p.id;
-    if (!m.has(k)) m.set(k, []);
-    m.get(k).push(p);
+    const k = coreKey(p.title) || p.id;
+    if (!m.has(k)) m.set(k, { keys: new Set([k]), items: [] });
+    const g = m.get(k); g.items.push(p); g.keys.add(titleKey(p.title));
   }
+  // 2) 名前が少し違っても、同じ人が出ていて番組名が似ていればまとめる
+  const gs = [...m.entries()].map(([k, g]) => ({ k, ...g, ppl: new Set(g.items.flatMap((x) => (x.people || []).map((y) => y.name))) }));
+  // 短い（ありふれた）番組名から順に、出演者が一番重なる長い番組名のほうへ寄せる
+  // （A→B→C と連鎖して別の人の番組まで混ざらないように、1つの行き先だけ選ぶ）
+  const target = gs.map(() => -1);
+  const order = gs.map((_, i) => i).sort((a, b) => gs[a].k.length - gs[b].k.length);
+  for (const j of order) {
+    let best = -1, bs = 0;
+    for (let i = 0; i < gs.length; i++) {
+      if (i === j || target[i] !== -1 || gs[i].k.length < gs[j].k.length) continue;
+      let sh = 0; for (const n of gs[j].ppl) if (gs[i].ppl.has(n)) sh++;
+      if (!sh) continue;
+      const sim = titleSim(gs[i].k, gs[j].k); if (sim < 0.6) continue;
+      const sc = sh * 10 + sim + gs[i].items.length / 100;
+      if (sc > bs) { bs = sc; best = i; }
+    }
+    if (best >= 0) target[j] = best;
+  }
+  const root = (i) => { let n = 0; while (target[i] !== -1 && n++ < 20) i = target[i]; return i; };
+  const merged = new Map();
+  gs.forEach((g, i) => {
+    const r = root(i);
+    if (!merged.has(r)) merged.set(r, { keys: new Set(), items: [] });
+    const t = merged.get(r); g.keys.forEach((k) => t.keys.add(k)); t.items.push(...g.items);
+  });
   const groups = [];
-  for (const items of m.values()) {
+  for (const { keys, items } of merged.values()) {
     items.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
     const rep = items.slice().sort((a, b) => keyRank(a) - keyRank(b) || (b.local ? 1 : 0) - (a.local ? 1 : 0) || (a.start || "9").localeCompare(b.start || "9"))[0];
     // 出演者・趣味はグループ全体から集める
     const people = new Map(), hobbies = new Set();
     for (const it of items) { (it.people || []).forEach((x) => people.has(x.name) || people.set(x.name, x)); (it.hobbies || []).forEach((h) => hobbies.add(h)); }
-    groups.push({ ...rep, people: [...people.values()], hobbies: [...hobbies], kind: [...people.values()].some((x) => x.fav) ? "fav" : rep.kind,
+    groups.push({ ...rep, keys: [...keys], people: [...people.values()], hobbies: [...hobbies], kind: [...people.values()].some((x) => x.fav) ? "fav" : rep.kind,
       summary: rep.summary?.trim() ? rep.summary : (items.find((x) => x.summary?.trim())?.summary || ""), others: items.filter((x) => x !== rep) });
   }
   return groups;
+}
+// まとめた番組のゴミ箱状態（どれか1つの名前でもゴミ箱・非表示なら、その状態）
+function groupState(g) {
+  const st = (g.keys || [titleKey(g.title)]).map((k) => prefState("prog", k));
+  return st.includes("block") ? "block" : st.includes("trash") ? "trash" : "none";
 }
 
 function viaText(v) {
@@ -520,10 +578,10 @@ function viewRecs() {
   const cat = (p) => p.source.startsWith("radiko") ? "radio" : p.source === "tver" || p.platform === "ABEMA" ? "net" : "tv";
   const inTrash = S.f2 === "trash";
   const progs = d.programs.map(cleanItem).filter(Boolean);
-  const all = groupPrograms(progs).filter((p) => prefState("prog", titleKey(p.title)) !== "block");
-  const trashN = all.filter((p) => prefState("prog", titleKey(p.title)) === "trash").length;
+  const all = groupPrograms(progs).filter((p) => groupState(p) !== "block");
+  const trashN = all.filter((p) => groupState(p) === "trash").length;
   let list = groupPrograms(progs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
-    .filter((p) => { const st = prefState("prog", titleKey(p.title)); return inTrash ? st === "trash" : st === "none"; })
+    .filter((p) => { const st = groupState(p); return inTrash ? st === "trash" : st === "none"; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
   let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
@@ -535,9 +593,9 @@ function viewRecs() {
   for (const p of timed) (groups[dayKey(p.start)] ||= []).push(p);
   for (const k of Object.keys(groups).sort()) {
     if (k < dayKey(Date.now())) continue;
-    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map((p) => swipeWrap("prog", titleKey(p.title), p.title, progCard(p), inTrash)).join("");
+    h += `<h2>${esc(dayLabel(k))}</h2>` + groups[k].map((p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), inTrash)).join("");
   }
-  if (untimed.length) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map((p) => swipeWrap("prog", titleKey(p.title), p.title, progCard(p), inTrash)).join("");
+  if (untimed.length) h += `<h2>いつでも見られる・日時未確認</h2>` + untimed.map((p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), inTrash)).join("");
   return h;
 }
 
@@ -699,7 +757,13 @@ function viewSettings() {
 
 function blockedHTML() {
   const rows = [];
-  for (const type of ["prog", "news"]) for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "block") rows.push({ type, k, v });
+  for (const type of ["prog", "news"]) {
+    const byTitle = new Map();
+    for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "block") {
+      const t = v.t || k; if (!byTitle.has(t)) byTitle.set(t, { type, k, v }); else byTitle.get(t).k += "\u0001" + k;
+    }
+    rows.push(...byTitle.values());
+  }
   const nrows = [];
   for (const type of ["person", "link"]) for (const [k, v] of Object.entries(S.prefs?.items?.[type] || {})) if (v.s === "remove") nrows.push({ type, k, v });
   const nh = nrows.length ? `<h2>消した人・つながり（${nrows.length}件）</h2>` + nrows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
@@ -728,7 +792,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.edit) { openEditor(t.dataset.edit); return; }
   if (t.dataset.addlink) { openAdder(t.dataset.addlink); return; }
   if (t.dataset.act) { const sw = t.closest(".sw"); if (sw) { e.preventDefault(); doAct(sw, t.dataset.act); } return; }
-  if (t.dataset.unblock) { const [type, ...rest] = t.dataset.unblock.split("|"); const key = rest.join("|"); setPref(type, key, "none", S.prefs.items[type][key]?.t); render(); toast("元に戻しました"); return; }
+  if (t.dataset.unblock) { const [type, ...rest] = t.dataset.unblock.split("|"); for (const key of rest.join("|").split("\u0001")) setPref(type, key, "none", S.prefs.items[type][key]?.t); render(); toast("元に戻しました"); return; }
   if (t.dataset.v) { S.view = t.dataset.v; S.msg = ""; render(); if (S.view === "settings") refreshRunInfo(); window.scrollTo(0, 0); return; }
   if (t.dataset.chip) { S[t.dataset.chip] = t.dataset.val; render(); return; }
   if (t.dataset.name) { if (netPeople().find((p) => p.name === t.dataset.name)?.isFav) { S.netFocus = t.dataset.name; render(); } return; }

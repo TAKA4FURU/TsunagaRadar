@@ -250,23 +250,43 @@ export function buildIndex(people, hobbies = []) {
       if ([...key].length < 3) continue; // 2文字以下は誤検出が多いので使わない
       if (n !== p.name && mainKey.includes(key)) continue; // 名前の一部だけ（例: ジャイアント馬場→ジャイアント）は使わない
       if (GENERIC_WORDS.has(key)) continue;
-      idx.push({ key, person: p });
+      idx.push({ key, word: n, person: p });
     }
   }
   const hob = hobbies.map((h) => ({ key: normKeepLong(h), hobby: h })).filter((h) => [...h.key].length >= 2);
   return { idx, hob };
 }
 
+// どの言葉が、どこに出てきたか（番組名・出演者・番組説明）と前後の文
+function findHit(prog, key, word) {
+  const fields = [["番組名", prog.title], ["出演者", prog.performers], ["番組説明", prog.text]];
+  for (const [where, raw] of fields) {
+    const text = String(raw || "");
+    if (!normKeepLong(text).includes(key)) continue;
+    let snippet = "";
+    const i = text.toLowerCase().indexOf(String(word).toLowerCase());
+    if (where === "番組説明") {
+      if (i >= 0) snippet = text.slice(Math.max(0, i - 18), i + word.length + 18).trim();
+      else { // 空白などの違いで見つからない場合は、文字を順にたどって位置を探す
+        const n = normKeepLong(text), j = n.indexOf(key);
+        snippet = n.slice(Math.max(0, j - 18), j + key.length + 18);
+      }
+    }
+    return { word, where, snippet };
+  }
+  return { word, where: "", snippet: "" };
+}
+
 export function matchProgram(prog, index) {
   const all = normKeepLong([prog.title, prog.performers, prog.text].join(" "));
   const hit = new Map();
-  for (const { key, person } of index.idx) {
-    if (all.includes(key) && !hit.has(person.name)) hit.set(person.name, person);
+  for (const { key, word, person } of index.idx) {
+    if (all.includes(key) && !hit.has(person.name)) hit.set(person.name, { person, hit: findHit(prog, key, word || person.name) });
   }
   const hobbies = index.hob.filter((h) => all.includes(h.key)).map((h) => h.hobby);
   if (!hit.size && !hobbies.length) return null;
-  const people = [...hit.values()].map((p) => ({
-    name: p.name, fav: p.isFav, score: p.score,
+  const people = [...hit.values()].map(({ person: p, hit: h }) => ({
+    name: p.name, fav: p.isFav, score: p.score, hit: h,
     via: p.isFav ? [] : p.links.slice().sort((a, b) => (a.hop || 1) - (b.hop || 1) || b.strength - a.strength).slice(0, 2).map((l) => ({ fav: l.fav, from: l.from, hop: l.hop || 1, category: l.category, relation: l.relation, confirmed: l.confirmed })),
   }));
   const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbies.length * 4) * 10) / 10;
