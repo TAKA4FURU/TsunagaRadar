@@ -273,7 +273,11 @@ export function buildIndex(people, hobbies = []) {
       idx.push({ key, word: n, person: p });
     }
   }
-  const hob = hobbies.map((h) => ({ key: normKeepLong(h), hobby: h })).filter((h) => [...h.key].length >= 2);
+  // 「落語＠ラジオ深夜便」= 番組名に「ラジオ深夜便」を含む番組で、「落語」が出てくるときだけ
+  const hob = hobbies.map((h) => {
+    const m = String(h).match(/^(.+?)\s*[@＠]\s*(.+)$/);
+    return m ? { key: normKeepLong(m[1]), inKey: normKeepLong(m[2]), hobby: h, word: m[1].trim() } : { key: normKeepLong(h), hobby: h, word: h };
+  }).filter((h) => [...h.key].length >= 2);
   return { idx, hob };
 }
 
@@ -307,15 +311,19 @@ export function matchProgram(prog, index, miss) {
     if (tk && miss.has(`${tk}|${person.name}`)) continue;
     hit.set(person.name, { person, hit: findHit(prog, key, word || person.name) });
   }
-  const hobHits = index.hob.filter((h) => all.includes(h.key) && !(tk && miss.has(`${tk}|#${h.hobby}`)));
+  const titleN = normKeepLong(prog.title);
+  const hobHits = index.hob.filter((h) => all.includes(h.key) && (!h.inKey || titleN.includes(h.inKey)) && !(tk && miss.has(`${tk}|#${h.hobby}`)));
+  // 「落語＠ラジオ深夜便」で一致したら、同じ番組の普通の「落語」の一致は重ねて出さない
+  for (let i = hobHits.length - 1; i >= 0; i--) if (!hobHits[i].inKey && hobHits.some((x) => x.inKey && x.key === hobHits[i].key)) hobHits.splice(i, 1);
   const hobbies = hobHits.map((h) => h.hobby);
   if (!hit.size && !hobbies.length) return null;
   const people = [...hit.values()].map(({ person: p, hit: h }) => ({
     name: p.name, fav: p.isFav, score: p.score, hit: h,
     via: p.isFav ? [] : p.links.slice().sort((a, b) => (a.hop || 1) - (b.hop || 1) || b.strength - a.strength).slice(0, 2).map((l) => ({ fav: l.fav, from: l.from, hop: l.hop || 1, category: l.category, relation: l.relation, confirmed: l.confirmed })),
   }));
-  const hobbyHits = hobHits.map((h) => ({ hobby: h.hobby, ...findHit(prog, h.key, h.hobby) }));
-  const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbies.length * 4) * 10) / 10;
+  // 番組名で一致した、または「言葉＠番組名」で指定したものは強い一致。説明文だけなら弱い一致
+  const hobbyHits = hobHits.map((h) => { const f = findHit(prog, h.key, h.word); return { hobby: h.hobby, ...f, strong: !!h.inKey || f.where === "番組名" }; });
+  const score = Math.round((people.reduce((a, p) => a + p.score, 0) + hobbyHits.reduce((a, h) => a + (h.strong ? 4 : 1), 0)) * 10) / 10;
   return { people, hobbies, hobbyHits, score, kind: people.some((p) => p.fav) ? "fav" : "discover" };
 }
 

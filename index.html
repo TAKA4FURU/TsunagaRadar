@@ -42,8 +42,9 @@
   .card.fav { border-left: 4px solid var(--fav); }
   .card.discover { border-left: 4px solid var(--disc); }
   .card.mention { border-left: 4px solid #5b6680; }
+  .card.genre { border-left: 4px solid var(--accent); }
   .why { font-size: 14px; font-weight: 700; margin: 0 0 4px; padding-right: 26px; line-height: 1.45; }
-  .why.fav { color: #ffb3a1; } .why.discover { color: #8ee9df; } .why.mention { color: var(--sub); font-weight: 600; }
+  .why.fav { color: #ffb3a1; } .why.discover { color: #8ee9df; } .why.mention { color: var(--sub); font-weight: 600; } .why.genre { color: var(--accent); }
   .meta { font-size: 12px; color: var(--sub); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .badge { font-size: 11px; border-radius: 5px; padding: 1px 6px; background: var(--panel2); color: var(--sub); }
   .badge.ai { background: #4a3f12; color: var(--warn); }
@@ -139,7 +140,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "0.5"; // アプリを更新するたびに上げる
+const APP_VERSION = "0.6"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -473,7 +474,7 @@ function renderInner() {
 
 function peopleHTML(item) {
   const ps = (item.people || []).map((p) => `<span class="p ${p.fav ? "f" : "d"}">${p.fav ? "★" : ""}${esc(p.name)}</span>`);
-  const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(h)}</span>`);
+  const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(hobbyLabel(h))}</span>`);
   const via = (item.people || []).filter((p) => !p.fav && p.via?.length).slice(0, 3).map((p) =>
     `${esc(p.name)} ← ${p.via.map(viaText).join("、")}`);
   const snipOf = (h, word) => h?.snippet ? `：…${esc(h.snippet).replace(esc(word), `<mark>${esc(word)}</mark>`)}…` : "";
@@ -485,7 +486,7 @@ function peopleHTML(item) {
   });
   const hhits = (item.hobbies || []).map((hb) => {
     const h = (item.hobbyHits || []).find((x) => x.hobby === hb) || {};
-    return `<div class="hl">🔎 #${esc(hb)}${h.where ? `（${esc(h.where)}）` : ""}${snipOf(h, h.word || hb)}
+    return `<div class="hl">🔎 #${esc(hobbyLabel(hb))}${h.where ? `（${esc(h.where)}）` : ""}${snipOf(h, h.word || hb)}
       <button class="miss" data-miss="#${esc(hb)}">関係ない</button></div>`;
   });
   return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}${hits.length || hhits.length ? `<div class="hit">${[...hits, ...hhits].join("")}</div>` : ""}`;
@@ -568,10 +569,10 @@ function groupPrograms(list) {
         if (!people.has(x.name) || (y._appear && !people.get(x.name)._appear)) people.set(x.name, y);
       });
       (it.hobbies || []).forEach((h) => hobbies.add(h));
-      (it.hobbyHits || []).forEach((h) => hobbyHits.has(h.hobby) || hobbyHits.set(h.hobby, h));
+      (it.hobbyHits || []).forEach((h) => { const o = hobbyHits.get(h.hobby); if (!o || (strongHit(h) && !strongHit(o))) hobbyHits.set(h.hobby, h); });
     }
     const pl = [...people.values()];
-    groups.push({ ...rep, keys: [...keys], people: pl, hobbies: [...hobbies], hobbyHits: [...hobbyHits.values()], kind: whyKind(pl),
+    groups.push({ ...rep, keys: [...keys], people: pl, hobbies: [...hobbies], hobbyHits: [...hobbyHits.values()], kind: whyKind(pl, [...hobbyHits.values()]),
       summary: rep.summary?.trim() ? rep.summary : (items.find((x) => x.summary?.trim())?.summary || ""), others: items.filter((x) => x !== rep) });
   }
   return groups;
@@ -593,9 +594,12 @@ function appears(x, item) {
   const w = x.hit?.where;
   return !w || w === "番組名" || w === "出演者"; // 一致情報が無い古いデータは出演として扱う
 }
-function whyKind(pl) {
+const hobbyLabel = (h) => String(h).replace(/\s*[@＠]\s*(.+)$/, "（$1）");
+const strongHit = (h) => h.strong || h.where === "番組名";
+function whyKind(pl, hh = []) {
   if (pl.some((x) => x.fav && appears(x))) return "fav";
   if (pl.some((x) => !x.fav && appears(x))) return "discover";
+  if (hh.some(strongHit)) return "genre";
   return "mention";
 }
 const CAT_WORD = { 師弟: "師弟関係", 血縁: "親族", コンビ: "コンビ", 同期: "同期", ライバル: "ライバル", 共演: "共演", 事務所: "同じ事務所", 交友: "交友" };
@@ -616,7 +620,10 @@ function whyLine(p) {
     const m = pl.slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (b.score || 0) - (a.score || 0));
     return `<div class="why mention">💬 番組説明に${names(m)}の名前あり</div>`;
   }
-  if ((p.hobbies || []).length) return `<div class="why mention">🏷 ${esc(p.hobbies.join("、"))}に関する番組</div>`;
+  const hh = (p.hobbyHits || []).filter((h) => (p.hobbies || []).includes(h.hobby));
+  const strong = hh.filter(strongHit).map((h) => h.hobby);
+  if (strong.length) return `<div class="why genre">🏷 ${esc(strong.map(hobbyLabel).join("、"))}</div>`;
+  if ((p.hobbies || []).length) return `<div class="why mention">💬 番組説明に「${esc(p.hobbies.map((x) => String(x).split(/[@＠]/)[0]).join("」「"))}」あり</div>`;
   return "";
 }
 function openUrl(p) {
@@ -663,7 +670,7 @@ function viewRecs() {
   let list = groupPrograms(progs.filter((p) => inTrash || S.f2 === "all" || cat(p) === S.f2))
     .filter((p) => { const st = groupState(p); return inTrash ? st === "trash" : st === "none"; })
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
-  let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["mention", "💬名前のみ"]])
+  let h = chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["genre", "🏷ジャンル"], ["mention", "💬名前のみ"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
   if (inTrash) h += `<div class="help" style="margin:0 2px 8px">ゴミ箱の番組は、来週以降もここにだけ表示されます。左にスライドすると「元に戻す」「二度と表示しない」を選べます。</div>`;
   if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "この条件の番組はありません"}</div>`;
@@ -815,7 +822,7 @@ function drawGraph() {
 function viewFavs() {
   const f = S.favs || { favorites: [], hobbies: [] };
   const ro = !lsGet(LS.token);
-  return `<div class="help">1行に1人（コンビ・グループ名もOK）。同じ名前の人がいそうな場合は「名前（説明）」と書くと、AIが人違いしにくくなります。趣味・好きなジャンルは番組名やニュースの言葉と照らし合わせます。</div>
+  return `<div class="help">1行に1人（コンビ・グループ名もOK）。同じ名前の人がいそうな場合は「名前（説明）」と書くと、AIが人違いしにくくなります。趣味・好きなジャンルは番組名やニュースの言葉と照らし合わせます（番組名に入っている番組を優先。説明文に出てくるだけの番組は「💬名前のみ」に入ります）。<br>特定の番組の説明文だけ見たいときは「<b>落語＠ラジオ深夜便</b>」のように「言葉＠番組名」と書きます。</div>
     <label>好きな芸能人・スポーツ選手</label>
     <textarea id="favList" ${ro ? "readonly" : ""} placeholder="例）伊集院光">${esc(f.favorites.join("\n"))}</textarea>
     <label>趣味・好きなジャンル（任意）</label>

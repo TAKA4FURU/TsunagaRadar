@@ -528,13 +528,13 @@ async function main() {
   }
   // 好きな人・趣味の番組は必ず残し、残りの枠を「つながり」の番組で点数順に埋める
   const shows = [...byTitle.values()];
-  const must = shows.filter((g) => g.people.some((x) => x.fav) || (g.hobbies || []).length).sort((a, b) => b.score - a.score);
+  const must = shows.filter((g) => g.people.some((x) => x.fav) || (g.hobbyHits || []).some((h) => h.strong)).sort((a, b) => b.score - a.score);
   const rest = shows.filter((g) => !must.includes(g)).sort((a, b) => b.score - a.score);
   const MAX_SHOWS = 1500;
   const keptShows = [...must.slice(0, MAX_SHOWS), ...rest.slice(0, Math.max(0, MAX_SHOWS - must.length))];
   note(`おすすめ番組: ${programs.length}放送・${shows.length}番組（保存 ${keptShows.length}番組、うち好きな人・趣味 ${Math.min(must.length, MAX_SHOWS)}番組）`);
 
-  const news = (await fetchNews([...favorites, ...topRelated, ...hobbies])).map((n) => {
+  const news = (await fetchNews([...favorites, ...topRelated, ...hobbies.filter((h) => !/[@＠]/.test(h))])).map((n) => {
     const m = matchProgram({ title: n.title, performers: n.searchedFor, text: "" }, index, miss);
     return { ...n, ...(m || { people: [], hobbies: [], score: 0, kind: "discover" }) };
   });
