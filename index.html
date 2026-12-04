@@ -148,7 +148,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.4"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.5"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };

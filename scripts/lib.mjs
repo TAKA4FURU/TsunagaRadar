@@ -281,7 +281,13 @@ export function buildNetwork(favorites, nodes = {}, opts = {}) {
 // 普通の言葉として文章によく出てくるので、別名としては使わない
 const GENERIC_WORDS = new Set(["ジャイアント", "ジャンボ", "グレート", "キング", "ビッグ", "ミスター", "ドクター", "マスター", "スーパー", "ザ", "師匠", "先生", "社長", "会長", "名人", "横綱", "大将", "アニキ", "兄貴", "姉さん", "ちゃん", "さん"].map((w) => normKeepLong(w)));
 
-export function buildIndex(people, hobbies = []) {
+// カタカナ・ひらがなだけの短い名前（「タカシ」「ハライチ」「ヒロシ」など）。AIの判定が必要
+export function isShortKana(name) {
+  const k = normKeepLong(name);
+  return [...k].length <= 5 && /^[\p{Script=Hiragana}\p{Script=Katakana}ー]+$/u.test(k);
+}
+// nameUse[norm(名前)] = "使う" | "単独" | "使わない"（AIが判定）。判定前の短い名前は使わない
+export function buildIndex(people, hobbies = [], nameUse = null) {
   const idx = [];
   const mainNames = new Set(people.map((p) => normKeepLong(p.name))); // 別の人物の名前は別名として使わない
   for (const p of people) {
@@ -292,7 +298,13 @@ export function buildIndex(people, hobbies = []) {
       if (n !== p.name && mainKey.includes(key)) continue;
       if (n !== p.name && mainNames.has(key)) continue; // 例: メンバーの別名に入った「蓮見翔」（本人は別にいる） // 名前の一部だけ（例: ジャイアント馬場→ジャイアント）は使わない
       if (GENERIC_WORDS.has(key)) continue;
-      idx.push({ key, word: n, person: p });
+      let solo = false;
+      if (nameUse && isShortKana(n) && !(p.isFav && n === p.name)) {
+        const u = nameUse[norm(n)];
+        if (u !== "使う" && u !== "単独") continue;
+        solo = u === "単独";
+      }
+      idx.push({ key, word: n, person: p, solo });
     }
   }
   // 「落語＠ラジオ深夜便」= 番組名に「ラジオ深夜便」を含む番組で、「落語」が出てくるときだけ
@@ -329,8 +341,15 @@ export function matchProgram(prog, index, miss) {
   const tk = miss && miss.size ? titleKey(prog.title) : "";
   // まず一致した言葉と位置を全部集める
   const occ = [];
+  const raw = [prog.title, prog.performers, prog.text].join(" ").normalize("NFKC").toLowerCase();
+  const soloOk = (word) => {
+    const w = String(word).normalize("NFKC").toLowerCase();
+    for (let i = raw.indexOf(w); i >= 0; i = raw.indexOf(w, i + 1)) if (i === 0 || !/[\p{L}\p{N}]/u.test(raw[i - 1])) return true;
+    return false;
+  };
   for (const e of index.idx) {
     if (!all.includes(e.key)) continue;
+    if (e.solo && !soloOk(e.word)) continue;
     for (let i = all.indexOf(e.key); i >= 0; i = all.indexOf(e.key, i + 1)) occ.push({ ...e, s: i, e: i + e.key.length });
   }
   // 別の人のより長い名前の一部として出てきたものは除く（例: 「太田光代」の中の「太田光」）

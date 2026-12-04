@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { parseIndexed, stripTags, decodeEntities, aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { isShortKana, parseIndexed, stripTags, decodeEntities, aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -293,6 +293,60 @@ ${batch.map((b, j) => `${j + 1}. 人物「${b.person}」／別名「${b.alias}�
   }
   const t = Object.values(cache.aliasType);
   note(`別名の判定: ${done}件（使う ${t.filter((x) => x === "旧芸名" || x === "愛称").length}件・本名 ${t.filter((x) => x === "本名").length}件・別人 ${t.filter((x) => x === "別人").length}件）${list.length > done ? `、残り${list.length - done}件は次回` : ""}`);
+}
+
+// カタカナ・ひらがなだけの短い名前を「使う / 単独 / 使わない」に分類する
+//   使う … ハライチ、ハナコ など、その名前だけで特定できる
+//   単独 … ヒロシ、たけし など。芸名だが普通の名前ともぶつかる → 前に文字がくっついていないときだけ一致
+//   使わない … タカシ など。名字が抜けていて誰かわからない
+async function classifyShortNames(cache, favorites) {
+  cache.nameUse ||= {};
+  if (!CLAUDE_KEY && !GEMINI_KEY) return;
+  const favSet = new Set(favorites.map(norm));
+  const todo = new Map();
+  const add = (name, ctx) => {
+    if (typeof name !== "string" || !isShortKana(name) || favSet.has(norm(name))) return;
+    const k = norm(name);
+    if (!(k in cache.nameUse) && !todo.has(k)) todo.set(k, { name: name.trim(), ctx, k });
+  };
+  for (const [self, c] of Object.entries(cache.nodes || {})) {
+    for (const v of [c?.claude, c?.gemini]) {
+      if (!v || typeof v !== "object") continue;
+      (v.aliases || []).forEach((a) => add(a, `${self}の別名`));
+      (v.members || []).forEach((a) => add(a, `${self}のメンバー`));
+      for (const r of v.related || []) {
+        add(r?.name, `${self}の${r?.category || "関係者"}（${r?.relation || ""}）`);
+        (r?.aliases || []).forEach((a) => add(a, `${r?.name}の別名`));
+      }
+    }
+  }
+  const list = [...todo.values()];
+  let done = 0;
+  for (let i = 0; i < list.length; i += 40) {
+    if (late(TOTAL_DEADLINE - 18 * 60e3)) break;
+    const batch = list.slice(i, i + 40);
+    const prompt = `番組表やニュースの文章からこの人物を探すとき、次の短い名前を使ってよいか判定してください。
+${batch.map((b, j) => `${j + 1}. 「${b.name}」（${b.ctx}）`).join("\n")}
+
+判定:
+- 使う … その名前だけで特定の芸能人・グループだとわかる（例: ハライチ、ハナコ、ナイツ）
+- 単独 … 芸名だが、普通の下の名前や言葉ともぶつかる（例: ヒロシ、たけし）
+- 使わない … 名字が抜けた不完全な名前などで、誰かわからない（例: 漫画家の「タカシ」）
+次の形のJSON配列だけを返してください: [{"i":1,"use":"使う"}]`;
+    try {
+      const text = CLAUDE_KEY ? await claude(prompt) : await gemini(prompt, { json: true });
+      const items = parseIndexed(text, "use");
+      if (!items.length) { note(`  AIの返答を読み取れませんでした: ${String(text || "（空）").replace(/\s+/g, " ").slice(0, 300)}`); continue; }
+      for (const r of items) {
+        const b = batch[r.i - 1];
+        const u = /使わない|不/.test(r.v) ? "使わない" : /単独/.test(r.v) ? "単独" : /使う/.test(r.v) ? "使う" : "";
+        if (b && u) { cache.nameUse[b.k] = u; done++; }
+      }
+      await writeEnc("data/network.enc", cache);
+    } catch (e) { note(`短い名前の判定失敗: ${e.message}`); }
+  }
+  const t = Object.values(cache.nameUse);
+  note(`短い名前の判定: ${done}件（使う ${t.filter((x) => x === "使う").length}・単独 ${t.filter((x) => x === "単独").length}・使わない ${t.filter((x) => x === "使わない").length}）${list.length > done ? `、残り${list.length - done}件は次回` : ""}`);
 }
 
 // ---------------- 番組 ----------------
@@ -639,10 +693,11 @@ async function main() {
   await writeEnc("data/network.enc", cache);
 
   await classifyAliases(cache);
+  await classifyShortNames(cache, favorites);
   await verifyRisky(cache, favorites);
   const prefs = await readEnc("data/prefs.enc", null).catch(() => null);
   const people = buildNetwork(favorites, cache.nodes, { verify: cache.verify || {}, aliasType: cache.aliasType || {}, edits: { link: prefs?.items?.link || {}, person: prefs?.items?.person || {} } });
-  const index = buildIndex(people, hobbies);
+  const index = buildIndex(people, hobbies, cache.nameUse || {});
   const miss = new Set(Object.entries(prefs?.items?.miss || {}).filter(([, v]) => v.s === "miss").map(([k]) => k));
   const related = people.filter((p) => !p.isFav);
   const topRelated = related.slice(0, 15).map((p) => p.name);
