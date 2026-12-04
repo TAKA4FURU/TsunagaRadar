@@ -144,7 +144,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.1"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.2"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -339,9 +339,9 @@ function updateCounts() {
     const n = (st) => all.filter((p) => groupState(p) === st).length;
     const set = (v, label, c) => { const el = document.querySelector(`.chip[data-val="${v}"]`); if (el) el.textContent = `${label}${c ? " " + c : ""}`; };
     set("trash", "🗑ゴミ箱", n("trash")); set("regular", "📌定番", n("regular"));
-  } else if (S.view === "news" && S.memo?.news) {
+  } else if (S.view === "news" && S.memo?.newsGroups) {
     const el = document.querySelector('.chip[data-val="trash"]');
-    const c = S.memo.news.filter((x) => prefState("news", x.link) === "trash").length;
+    const c = (S.memo.newsGroups || []).filter((g) => newsState(g) === "trash").length;
     if (el) el.textContent = `🗑ゴミ箱${c ? " " + c : ""}`;
   }
 }
@@ -512,6 +512,11 @@ function renderInner() {
   if (S.view === "net") drawGraph();
 }
 
+function whereLabel(item, w) {
+  if (!w) return "";
+  if (item.link) return w === "番組名" ? "見出し" : w === "出演者" ? "記事内" : w;
+  return w;
+}
 function peopleHTML(item) {
   const ps = (item.people || []).map((p) => `<span class="p ${p.fav ? "f" : "d"}">${p.fav ? "★" : ""}${esc(p.name)}</span>`);
   const hs = (item.hobbies || []).map((h) => `<span class="p h">#${esc(hobbyLabel(h))}</span>`);
@@ -521,12 +526,12 @@ function peopleHTML(item) {
   const hits = (item.people || []).slice(0, 4).map((p) => {
     const h = p.hit || {};
     const word = h.word || p.name;
-    return `<div class="hl">🔎 「${esc(word)}」${h.where ? `（${esc(h.where)}）` : ""}${snipOf(h, word)}${word !== p.name ? ` → ${esc(p.name)}` : ""}
+    return `<div class="hl">🔎 「${esc(word)}」${h.where ? `（${esc(whereLabel(item, h.where))}）` : ""}${snipOf(h, word)}${word !== p.name ? ` → ${esc(p.name)}` : ""}
       <button class="miss" data-miss="${esc(p.name)}">人違い</button></div>`;
   });
   const hhits = (item.hobbies || []).map((hb) => {
     const h = (item.hobbyHits || []).find((x) => x.hobby === hb) || {};
-    return `<div class="hl">🔎 #${esc(hobbyLabel(hb))}${h.where ? `（${esc(h.where)}）` : ""}${snipOf(h, h.word || hb)}
+    return `<div class="hl">🔎 #${esc(hobbyLabel(hb))}${h.where ? `（${esc(whereLabel(item, h.where))}）` : ""}${snipOf(h, h.word || hb)}
       <button class="miss" data-miss="#${esc(hb)}">関係ない</button></div>`;
   });
   return `<div class="people">${ps.join("")}${hs.join("")}</div>${via.length ? `<div class="via">${via.join("<br>")}</div>` : ""}${hits.length || hhits.length ? `<div class="hit">${[...hits, ...hhits].join("")}</div>` : ""}`;
@@ -749,20 +754,51 @@ function viewRecs() {
   return h;
 }
 
+// 見出しから媒体名や飾りを取り除く（似た記事をまとめるため）
+function newsKey(t) {
+  return String(t || "").normalize("NFKC")
+    .replace(/\s[-|｜]\s[^-|｜]+$/, "")
+    .replace(/画像・写真|写真|動画|【[^】]*】|<[^>]*>|＜[^＞]*＞|\(\d+\/\d+\)|\[\d+\/\d+\]/g, "")
+    .replace(/[\s　・「」『』“”"'’!！?？…、。,.:：()（）\-‐－―]/g, "").toLowerCase();
+}
+// 似た見出しのニュースを1枚にまとめる（新しい記事を代表に）
+function groupNews(list) {
+  const groups = [];
+  for (const n of list.slice().sort((a, b) => (b.time || "").localeCompare(a.time || ""))) {
+    const k = newsKey(n.title);
+    const g = groups.find((x) => titleSim(x.k, k) >= 0.6);
+    if (g) g.others.push(n);
+    else groups.push({ k, rep: n, others: [] });
+  }
+  return groups.map(({ rep, others }) => {
+    const people = new Map();
+    for (const it of [rep, ...others]) (it.people || []).forEach((x) => people.has(x.name) || people.set(x.name, x));
+    const pl = [...people.values()];
+    return { ...rep, people: pl, kind: pl.some((x) => x.fav) ? "fav" : rep.kind, others, links: [rep, ...others].map((x) => x.link) };
+  });
+}
+function newsState(g) {
+  const st = g.links.map((l) => prefState("news", l));
+  return st.includes("block") ? "block" : st.includes("trash") ? "trash" : "none";
+}
 function viewNews() {
   const d = S.data; if (!d) return noData();
   const inTrash = S.nf === "trash";
   if (!S.memo || S.memo.data !== d) S.memo = { data: d, groups: {} };
   S.memo.news ||= d.news.map(cleanItem).filter(Boolean);
-  const visible = S.memo.news.filter((n) => prefState("news", n.link) !== "block");
-  const trashN = visible.filter((n) => prefState("news", n.link) === "trash").length;
-  const list = visible.filter((n) => inTrash ? prefState("news", n.link) === "trash" : prefState("news", n.link) === "none" && (S.nf === "all" || n.kind === S.nf));
+  S.memo.newsGroups ||= groupNews(S.memo.news);
+  const visible = S.memo.newsGroups.filter((g) => newsState(g) !== "block");
+  const trashN = visible.filter((g) => newsState(g) === "trash").length;
+  const list = visible.filter((g) => inTrash ? newsState(g) === "trash" : newsState(g) === "none" && (S.nf === "all" || g.kind === S.nf));
   let h = chips("nf", S.nf, [["all", "すべて"], ["fav", "★好きな人"], ["discover", "つながり発見"], ["trash", `🗑ゴミ箱${trashN ? " " + trashN : ""}`]]);
   if (!list.length) return h + `<div class="empty">${inTrash ? "ゴミ箱は空です" : "ニュースはありません"}</div>`;
-  return h + list.map((n) => swipeWrap("news", n.link, n.title, `<div class="card ${n.kind}">
+  return h + list.map((n) => swipeWrap("news", n.links.join("\u0001"), n.title, `<div class="card ${n.kind}">
     <div class="meta">${n.time ? `<span>${ago(n.time)}</span>` : ""}<span>${esc(n.source)}</span></div>
     <div class="title"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title.replace(/\s-\s[^-]+$/, ""))}</a></div>
-    ${peopleHTML(n)}</div>`, inTrash)).join("");
+    ${peopleHTML(n)}
+    ${n.others.length ? `<details class="others"><summary>ほかの記事 ${n.others.length}件（${esc([...new Set(n.others.map((o) => o.source).filter(Boolean))].slice(0, 3).join("・"))}${n.others.length > 3 ? "…" : ""}）</summary>
+      <ul>${n.others.map((o) => `<li><span class="ot">${o.time ? ago(o.time) : ""}</span><a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.source || "記事")}</a></li>`).join("")}</ul></details>` : ""}
+    </div>`, inTrash)).join("");
 }
 
 function viewNet() {

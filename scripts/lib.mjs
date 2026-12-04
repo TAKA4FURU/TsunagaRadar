@@ -283,12 +283,14 @@ const GENERIC_WORDS = new Set(["ジャイアント", "ジャンボ", "グレー�
 
 export function buildIndex(people, hobbies = []) {
   const idx = [];
+  const mainNames = new Set(people.map((p) => normKeepLong(p.name))); // 別の人物の名前は別名として使わない
   for (const p of people) {
     const mainKey = normKeepLong(p.name);
     for (const n of [p.name, ...(p.aliases || [])]) {
       const key = normKeepLong(n);
       if ([...key].length < 3) continue; // 2文字以下は誤検出が多いので使わない
-      if (n !== p.name && mainKey.includes(key)) continue; // 名前の一部だけ（例: ジャイアント馬場→ジャイアント）は使わない
+      if (n !== p.name && mainKey.includes(key)) continue;
+      if (n !== p.name && mainNames.has(key)) continue; // 例: メンバーの別名に入った「蓮見翔」（本人は別にいる） // 名前の一部だけ（例: ジャイアント馬場→ジャイアント）は使わない
       if (GENERIC_WORDS.has(key)) continue;
       idx.push({ key, word: n, person: p });
     }
