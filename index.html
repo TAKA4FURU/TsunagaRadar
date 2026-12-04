@@ -130,7 +130,16 @@
 
 <script>
 "use strict";
-const APP_VERSION = "0.2"; // アプリを更新するたびに上げる
+// 表示中にエラーが起きたら、止まらずに内容を画面に出す（原因調査用）
+function showFatal(err) {
+  const m = document.getElementById("main");
+  if (!m) return;
+  m.innerHTML = `<div class="msg err" style="margin-top:20px">表示中にエラーが起きました。この画面をスクリーンショットで送ってください。<br><br>
+    <b>${String(err?.message || err).replace(/[<>&]/g, "")}</b><pre style="white-space:pre-wrap;font-size:11px">${String(err?.stack || "").replace(/[<>&]/g, "").slice(0, 1200)}</pre></div>`;
+}
+window.addEventListener("error", (e) => showFatal(e.error || e.message));
+window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
+const APP_VERSION = "0.3"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 const LS = { pass: "tr_pass", token: "tr_token" };
@@ -451,6 +460,9 @@ function ago(iso) {
 
 // ---------- 表示 ----------
 function render() {
+  try { renderInner(); } catch (e) { console.error(e); showFatal(e); }
+}
+function renderInner() {
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.view));
   const d = S.data;
   $("#upd").innerHTML = d ? `更新: ${esc(dayLabel(dayKey(d.generatedAt)))} ${hhmm(d.generatedAt)}` : "";
