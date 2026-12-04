@@ -1,7 +1,7 @@
 // 毎朝GitHub Actionsで実行: 人物ネットワーク作成 → 番組・ニュース収集 → 照合 → 暗号化して保存
 import fs from "node:fs/promises";
 import { encryptJSON, decryptJSON } from "./crypto.mjs";
-import { aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
+import { stripTags, decodeEntities, aliasKey, verdictOf, unverifiedClaims, titleKey, norm, normKeepLong, parseRadikoXml, parseRss, extractJSON, buildNetwork, buildIndex, matchProgram } from "./lib.mjs";
 
 const env = process.env;
 const PASS = env.PASSPHRASE;
@@ -395,6 +395,77 @@ async function fetchTVer(names) {
   return progs;
 }
 
+// ---------------- Gガイド（bangumi.org）北海道の地上波 ----------------
+// ※このサイトの利用規約は、承諾のない自動収集を禁じています。ユーザーの判断で利用し、
+//   負担をかけないよう「1日1回・北海道の7日分の一覧＋一致した番組の詳細（最大60件）・間隔をあける」にとどめています。
+const BANGUMI_STATIONS = [
+  [/NHK\s*総合/, "NHK総合（札幌）"], [/Eテレ/, "NHK Eテレ"], [/HBC|北海道放送/, "HBC北海道放送"], [/札幌テレビ|STV/, "STV札幌テレビ"],
+  [/HTB|北海道テレビ/, "HTB北海道テレビ"], [/北海道文化放送|UHB/, "UHB北海道文化放送"], [/TVh|テレビ北海道/, "TVhテレビ北海道"],
+];
+function bangumiTime(text, ymd) {
+  const t = String(text).normalize("NFKC");
+  let y = +ymd.slice(0, 4), mo = +ymd.slice(4, 6), d = +ymd.slice(6, 8), h1, m1, h2, m2;
+  const full = t.match(/(\d{1,2})月(\d{1,2})日[^\d]{0,10}(\d{1,2}):(\d{2})\s*[〜~\-ー－]\s*(\d{1,2}):(\d{2})/);
+  const short = t.match(/(\d{1,2}):(\d{2})\s*[〜~\-ー－]\s*(\d{1,2}):(\d{2})/);
+  if (full) { mo = +full[1]; d = +full[2]; [h1, m1, h2, m2] = full.slice(3).map(Number); if (mo < +ymd.slice(4, 6) - 6) y++; }
+  else if (short) [h1, m1, h2, m2] = short.slice(1).map(Number);
+  else return null;
+  const base = Date.UTC(y, mo - 1, d) - 9 * 3600e3; // 日本時間の0時
+  const s = base + (h1 * 60 + m1) * 60e3;
+  let e = base + (h2 * 60 + m2) * 60e3; if (e <= s) e += 86400e3;
+  return { start: new Date(s).toISOString(), end: new Date(e).toISOString() };
+}
+async function fetchBangumi(index, miss) {
+  const seen = new Set(), cand = [];
+  const pageOpts = { headers: { "Accept-Language": "ja" } };
+  for (let d = 0; d < DAYS; d++) {
+    if (late(TOTAL_DEADLINE - 9 * 60e3)) break;
+    const ymd = jstDate(d).replace(/-/g, "");
+    let html;
+    try { html = await fetchText(`https://bangumi.org/epg/td?broad_cast_date=${ymd}&ggm_group_id=1`, pageOpts); }
+    catch (e) { note(`Gガイド ${ymd} 取得失敗: ${e.message}`); await sleep(2000); continue; }
+    const links = [...html.matchAll(/href="(?:https?:\/\/bangumi\.org)?(\/tv_events\/[A-Za-z0-9_\-]+)[^"]*"/g)];
+    if (!links.length) { note(`Gガイド ${ymd}: 番組を読み取れませんでした: ${stripTags(html).slice(0, 150)}`); await sleep(2000); continue; }
+    for (let i = 0; i < links.length; i++) {
+      const id = links[i][1];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const from = Math.max(0, html.lastIndexOf("<", links[i].index));
+      const to = Math.min(i + 1 < links.length ? html.lastIndexOf("<", links[i + 1].index) : html.length, from + 3000);
+      const text = stripTags(html.slice(from, to));
+      const m = matchProgram({ title: "", performers: "", text }, index, miss);
+      if (m) cand.push({ id, ymd, text, score: m.score });
+    }
+    await sleep(2000);
+  }
+  note(`Gガイド: 一覧 ${seen.size}番組、一致 ${cand.length}件`);
+  const progs = [];
+  let warned = 0;
+  for (const c of cand.sort((a, b) => b.score - a.score).slice(0, 60)) {
+    if (late(TOTAL_DEADLINE - 6 * 60e3)) break;
+    try {
+      const html = await fetchText(`https://bangumi.org${c.id}?overwrite_area=10`, pageOpts);
+      const meta = (n) => decodeEntities((html.match(new RegExp(`<meta[^>]+(?:property|name)="${n}"[^>]+content="([^"]*)"`)) || [])[1] || "");
+      let title = meta("og:title") || stripTags((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/) || [])[1] || "") || stripTags((html.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "");
+      title = title.replace(/\s*[|｜]\s*(Gガイド|番組表|bangumi).*$/i, "").trim();
+      const body = stripTags(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " "));
+      const at = Math.max(0, body.indexOf(title.slice(0, 10)));
+      const near = body.slice(at, at + 4000);
+      const tm = bangumiTime(near, c.ymd) || bangumiTime(c.text, c.ymd);
+      const st = BANGUMI_STATIONS.find(([re]) => re.test(near.slice(0, 600))) || BANGUMI_STATIONS.find(([re]) => re.test(c.text));
+      if (!title || !tm) { if (warned++ < 3) note(`  Gガイド詳細を読み取れませんでした（${c.id}）: ${near.slice(0, 120)}`); continue; }
+      progs.push({
+        id: "b-" + c.id.split("/").pop(), source: "bangumi", platform: "地上波（北海道）", channel: st ? st[1] : "北海道の地上波",
+        title, start: tm.start, end: tm.end, performers: "", text: [meta("og:description") || meta("description"), near.slice(0, 1500)].join(" "),
+        url: `https://bangumi.org${c.id}?overwrite_area=10`,
+      });
+    } catch (e) { note(`Gガイド詳細 取得失敗: ${e.message}`); }
+    await sleep(1500);
+  }
+  note(`Gガイド: ${progs.length}番組の詳細を取得`);
+  return progs;
+}
+
 // AIが返した日時（形式がまちまち）を日本時間のISO形式にそろえる。読めなければ null
 function toJstIso(v) {
   if (!v || typeof v !== "string") return null;
@@ -550,12 +621,13 @@ async function main() {
   const searchNames = [...favorites, ...related.slice(0, 10).map((p) => p.name)];
   const radiko = await fetchRadiko();
   const nhk = await fetchNHK();
+  const bangumi = await fetchBangumi(index, miss).catch((e) => (note(`Gガイド失敗: ${e.message}`), []));
   const tver = late(TOTAL_DEADLINE - 6 * 60e3) ? [] : await fetchTVer(searchNames);
   const ai = late(TOTAL_DEADLINE - 4 * 60e3) ? (note("時間の都合でAI番組検索は省略"), []) : await fetchByAISearch(favorites, related.slice(0, 10).map((p) => p.name));
 
   const programs = [];
   const seen = new Set();
-  for (const p of [...radiko, ...nhk, ...tver, ...ai]) {
+  for (const p of [...radiko, ...nhk, ...bangumi, ...tver, ...ai]) {
     if (seen.has(p.id)) continue;
     const m = matchProgram(p, index, miss);
     if (!m) continue;
