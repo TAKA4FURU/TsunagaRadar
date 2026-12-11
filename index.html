@@ -155,7 +155,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.6"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.7"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 // ヘッダーの高さ（日付の見出しをその下に貼り付けるため）
@@ -231,18 +231,18 @@ async function lastRun() {
 
 // ---------- ゴミ箱・二度と表示しない（data/prefs.enc に暗号化して共有） ----------
 // prefs.items["prog"|"news"][キー] = { s: "trash"|"block"|"none", t: タイトル, at: 時刻 }
-const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {}, save: {} } });
+const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {}, save: {}, pickhide: {} } });
 function prefState(type, key) { return S.prefs?.items?.[type]?.[key]?.s || "none"; }
 function mergePrefs(a, b) {
   const out = emptyPrefs();
-  for (const type of ["prog", "news", "link", "person", "miss", "save"]) {
+  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide"]) {
     for (const src of [a?.items?.[type] || {}, b?.items?.[type] || {}]) {
       for (const [k, v] of Object.entries(src)) if (!out.items[type][k] || (v.at || 0) > (out.items[type][k].at || 0)) out.items[type][k] = v;
     }
   }
   // 古い記録を整理（戻したもの・ニュースは30日で削除）
   const old = Date.now() - 30 * 86400e3;
-  for (const type of ["prog", "news", "link", "person", "miss", "save"]) for (const [k, v] of Object.entries(out.items[type])) {
+  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide"]) for (const [k, v] of Object.entries(out.items[type])) {
     if ((v.s === "none" || type === "news") && (v.at || 0) < old) delete out.items[type][k];
   }
   return out;
@@ -745,7 +745,8 @@ function openUrl(p) {
   return null;
 }
 function progCard(p) {
-  const time = p.start ? `${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
+  // イチオシは日付の見出しの外にあるので、日付も付ける
+  const time = p.start ? `${p.pickReason ? DAYS_SHORT(p.start) + " " : ""}${hhmm(p.start)}${p.end ? "〜" + hhmm(p.end) : ""}` : (p.dateLabel || "");
   const badges = [
     `<span class="badge">${esc(p.platform)}</span>`,
     keyRank(p) < 99 && p.others?.length ? `<span class="badge">本家</span>` : "",
@@ -757,7 +758,7 @@ function progCard(p) {
   const others = p.others?.length ? `<details class="others"><summary>${p.source === "tver" ? `ほかの話 ${p.others.length}本` : `ほかの放送 ${stations.size}局・${p.others.length}回`}</summary>
     <ul>${p.others.map((o) => `<li><span class="ot">${o.start ? `${DAYS_SHORT(o.start)} ${hhmm(o.start)}` : esc(o.dateLabel || "")}${o.episode ? ` ${esc(o.episode)}` : ""}</span>${openUrl(o) ? `<a href="${esc(openUrl(o)[1])}" target="_blank" rel="noopener">${esc(o.channel)}</a>` : esc(o.channel)}${o.local ? ` <span class="badge af">道内局</span>` : ""}</li>`).join("")}</ul></details>` : "";
   return `<div class="card ${p.kind}">
-    ${p.pickReason ? `<div class="pick">✨ ${esc(p.pickReason)}</div>` : ""}${whyLine(p)}
+    ${p.pickReason ? `<div class="pick">✨ ${esc(p.pickReason)} <button class="savebtn" data-pickhide="${esc(p.pickKey || "")}" data-title="${esc(p.title)}">イチオシから外す</button></div>` : ""}${whyLine(p)}
     <div class="meta">${time ? `<b>${esc(time)}</b>` : ""}<span>${esc(p.channel)}</span>${badges}</div>
     <div class="title">${t}</div>${p.episode ? `<div class="help" style="margin:-2px 0 6px">${esc(p.episode)}${p.dateLabel ? `（${esc(p.dateLabel)}）` : ""}</div>` : ""}${peopleHTML(p)}
     ${p.summary && p.summary.trim() ? `<div class="sum">${esc(p.summary)}</div>` : ""}
@@ -811,11 +812,14 @@ function viewRecs() {
   if (!words.length && !past && view === "normal" && S.f1 === "all" && S.f2 === "all" && (d.picks || []).length) {
     const pool = [...grouped("future", "all"), ...grouped("past", "all")];
     const picked = [];
+    const savedKey = (k) => Object.entries(S.prefs?.items?.save || {}).some(([sk, v]) => v.s === "save" && sk.startsWith(`prog:${k}|`));
     for (const pk of d.picks) {
+      if (picked.length >= 3) break;
+      if (S.prefs?.items?.pickhide?.[pk.key]?.s === "hide" || savedKey(pk.key)) continue; // 外した・🔖あとでに保存済みは出さない
       const g = pool.find((x) => (x.keys || []).includes(pk.key) && groupState(x) === "none");
-      if (g && !picked.some((x) => x.g === g)) picked.push({ g, reason: pk.reason });
+      if (g && !picked.some((x) => x.g === g)) picked.push({ g, reason: pk.reason, key: pk.key });
     }
-    if (picked.length) h += `<div class="picks"><h2>✨ 今日のイチオシ</h2>${picked.map(({ g, reason }) => wrap({ ...g, pickReason: reason })).join("")}</div>`;
+    if (picked.length) h += `<div class="picks"><h2>✨ 今日のイチオシ</h2>${picked.map(({ g, reason, key }) => wrap({ ...g, pickReason: reason, pickKey: key })).join("")}</div>`;
   }
   if (!list.length) return h + `<div class="empty">${view === "trash" ? "ゴミ箱は空です" : view === "regular" ? "まだありません。番組を左にスライドして「📌いつも聴いてる」を選ぶと、ここに移ります。" : "この条件の番組はありません"}</div>`;
   const timed = list.filter((p) => p.start).sort((a, b) => past ? b.start.localeCompare(a.start) : a.start.localeCompare(b.start));
@@ -1039,8 +1043,9 @@ function blockedHTML() {
   const missBy = new Map();
   for (const [k, v] of Object.entries(S.prefs?.items?.miss || {})) if (v.s === "miss") { const t = v.t || k; if (!missBy.has(t)) missBy.set(t, { type: "miss", k, v }); else missBy.get(t).k += "\u0001" + k; }
   nrows.push(...missBy.values());
-  const nh = nrows.length ? `<h2>消した人・つながり・人違い（${nrows.length}件）</h2>` + nrows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-    <div><span class="badge">${type === "person" ? "人" : type === "miss" ? "人違い・関係ない" : "つながり"}</span> ${esc(v.t || k)}</div>
+  for (const [k, v] of Object.entries(S.prefs?.items?.pickhide || {})) if (v.s === "hide") nrows.push({ type: "pickhide", k, v });
+  const nh = nrows.length ? `<h2>消した人・つながり・人違い・イチオシから外した番組（${nrows.length}件）</h2>` + nrows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+    <div><span class="badge">${type === "person" ? "人" : type === "miss" ? "人違い・関係ない" : type === "pickhide" ? "イチオシから外した" : "つながり"}</span> ${esc(v.t || k)}</div>
     <button class="btn sub" style="margin:0;padding:6px 12px;font-size:13px;white-space:nowrap;flex-shrink:0" data-unblock="${esc(type)}|${esc(k)}">戻す</button></div>`).join("") : "";
   if (!rows.length) return nh;
   return `<h2>二度と表示しない（${rows.length}件）</h2>` + rows.map(({ type, k, v }) => `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
@@ -1062,7 +1067,15 @@ async function refreshRunInfo() {
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button, g[data-name]"); if (!t) return;
   if (t.closest(".modal") && editorClick(t)) return;
-  if (t.dataset.save) { toggleSave(t); if (t.closest(".card") && (S.f2 === "saved" || S.nf === "saved")) render(); return; }
+  if (t.dataset.pickhide) {
+    const key = t.dataset.pickhide, title = t.dataset.title;
+    const prev = S.prefs?.items?.pickhide?.[key];
+    if (setPref("pickhide", key, "hide", title) === false) return;
+    render();
+    toast("イチオシから外しました（番組は一覧に残ります）", () => { S.prefs.items.pickhide[key] = { ...(prev || { s: "none", t: title }), at: Date.now() }; savePrefsSoon(); render(); });
+    return;
+  }
+  if (t.dataset.save) { toggleSave(t); if (t.closest(".card") && (S.f2 === "saved" || S.nf === "saved" || t.closest(".picks"))) render(); return; }
   if (t.dataset.miss) {
     const sw = t.closest(".sw"); if (!sw) return;
     const who = t.dataset.miss;

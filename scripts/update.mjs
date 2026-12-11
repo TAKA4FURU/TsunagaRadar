@@ -637,6 +637,8 @@ async function makePicks(shows, prefs, people) {
   for (const g of shows) {
     const k = titleKey(g.title);
     if (st(k) !== "none" || !inWindow(g)) continue;
+    if (prefs?.items?.pickhide?.[k]?.s === "hide") continue; // 「イチオシから外す」にした番組
+    if (Object.entries(prefs?.items?.save || {}).some(([sk, v]) => v.s === "save" && sk.startsWith(`prog:${k}|`))) continue; // 🔖あとでに保存済み
     const titleN = normKeepLong(g.title);
     if (favNames.some((f) => titleN.includes(f))) continue; // 好きな人の冠番組は「もう知っている」とみなす
     const appear = (g.people || []).filter((x) => !x.hit || x.hit.where === "番組名" || x.hit.where === "出演者" || g.source === "tver" || g.aiFound);
@@ -647,13 +649,13 @@ async function makePicks(shows, prefs, people) {
     cands.push({ g, k, score, appear });
   }
   cands.sort((a, b) => b.score - a.score);
-  const top = cands.slice(0, 10);
+  const top = cands.slice(0, 14);
   if (!top.length) return [];
   const lines = top.map((c, i) => {
     const who = c.appear.map((x) => x.fav ? `${x.name}（好きな人）` : `${x.name}（${(x.via || [])[0] ? `${x.via[0].fav}の${x.via[0].category || "つながり"}` : "つながり"}）`).join("、");
     return `${i + 1}. 「${c.g.title}」${c.g.channel || ""}／出演: ${who || "なし"}${(c.g.hobbies || []).length ? `／ジャンル: ${c.g.hobbies.join("、")}` : ""}／説明: ${(c.g.summary || "").slice(0, 120)}`;
   }).join("\n");
-  const prompt = `ユーザーは「まだ知らない面白い番組」を探しています。次の候補から、ユーザーが新しく発見して楽しめそうな番組を3本選び、それぞれ「なぜ面白そうか」を35字以内の日本語で書いてください。
+  const prompt = `ユーザーは「まだ知らない面白い番組」を探しています。次の候補から、ユーザーが新しく発見して楽しめそうな番組を、おすすめ順に6本選び、それぞれ「なぜ面白そうか」を35字以内の日本語で書いてください。
 同じような番組ばかりにならないように、なるべく違う人・違う種類から選んでください。
 ${lines}
 
@@ -664,7 +666,7 @@ ${lines}
   if (Array.isArray(arr)) for (const r of arr) {
     const c = top[(Number(r?.i) || 0) - 1];
     if (c && !out.some((o) => o.key === c.k)) out.push({ key: c.k, title: c.g.title, reason: String(r.reason || "").slice(0, 60) });
-    if (out.length >= 3) break;
+    if (out.length >= 6) break; // 上位3本を表示し、残りは「イチオシから外す」ときの予備
   }
   note(`今日のイチオシ: ${out.map((o) => o.title).join("、") || "なし"}`);
   return out;
