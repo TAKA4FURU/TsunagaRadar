@@ -98,8 +98,9 @@
     align-items: center; justify-content: center; gap: 3px; }
   .sw-act button b { font-size: 22px; font-weight: normal; }
   .a-trash { background: #c2410c; } .a-regular { background: #6d28d9; }
-  .card .x.x2nd { right: 34px; font-size: 13px; }
-  .sw .card .meta, .sw .card .why, .sw .card .pick { padding-right: 58px; }
+  .card .x.x2nd { right: 34px; font-size: 13px; } .card .x.x3rd { right: 62px; font-size: 13px; }
+  .a-once { background: #475569; }
+  .sw .card .meta, .sw .card .why, .sw .card .pick { padding-right: 86px; }
   .foot { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
   .foot .open { margin-top: 0; }
   .savebtn { background: none; border: 1px solid var(--line); color: var(--sub); border-radius: 8px; font-size: 12px; padding: 3px 10px; }
@@ -155,7 +156,7 @@ function showFatal(err) {
 }
 window.addEventListener("error", (e) => showFatal(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => showFatal(e.reason));
-const APP_VERSION = "1.7"; // アプリを更新するたびに上げる
+const APP_VERSION = "1.8"; // アプリを更新するたびに上げる
 const OWNER = "TAKA4FURU", REPO = "TsunagaRadar", BRANCH = "main";
 document.getElementById("ver").textContent = "v" + APP_VERSION;
 // ヘッダーの高さ（日付の見出しをその下に貼り付けるため）
@@ -231,19 +232,19 @@ async function lastRun() {
 
 // ---------- ゴミ箱・二度と表示しない（data/prefs.enc に暗号化して共有） ----------
 // prefs.items["prog"|"news"][キー] = { s: "trash"|"block"|"none", t: タイトル, at: 時刻 }
-const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {}, save: {}, pickhide: {} } });
+const emptyPrefs = () => ({ items: { prog: {}, news: {}, link: {}, person: {}, miss: {}, save: {}, pickhide: {}, once: {} } });
 function prefState(type, key) { return S.prefs?.items?.[type]?.[key]?.s || "none"; }
 function mergePrefs(a, b) {
   const out = emptyPrefs();
-  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide"]) {
+  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide", "once"]) {
     for (const src of [a?.items?.[type] || {}, b?.items?.[type] || {}]) {
       for (const [k, v] of Object.entries(src)) if (!out.items[type][k] || (v.at || 0) > (out.items[type][k].at || 0)) out.items[type][k] = v;
     }
   }
   // 古い記録を整理（戻したもの・ニュースは30日で削除）
   const old = Date.now() - 30 * 86400e3;
-  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide"]) for (const [k, v] of Object.entries(out.items[type])) {
-    if ((v.s === "none" || type === "news") && (v.at || 0) < old) delete out.items[type][k];
+  for (const type of ["prog", "news", "link", "person", "miss", "save", "pickhide", "once"]) for (const [k, v] of Object.entries(out.items[type])) {
+    if ((v.s === "none" || type === "news" || type === "once") && (v.at || 0) < old) delete out.items[type][k]; // 「今回だけ」は放送が終われば不要
   }
   return out;
 }
@@ -256,6 +257,7 @@ function setPref(type, key, state, title, extra = {}) {
   S.prefs.items[type][key] = { s: state, t: title, at: Date.now(), ...extra };
   if (type === "link" || type === "person") S.netCache = null;
   if (type === "link" || type === "person" || type === "miss") S.memo = null;
+  if (type === "once" && S.memo) S.memo.groups = {}; // まとめ直す（次の放送は残す）
   clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 1200);
   return prev;
 }
@@ -287,20 +289,22 @@ function toast(msg, undo) {
 }
 // カードにスライド操作を付ける
 // view: "normal"（普段の一覧）/ "regular"（📌定番）/ "trash"（ゴミ箱）。true/false はゴミ箱かどうか（ニュース用）
-function swipeWrap(type, key, title, inner, view) {
+// air: 番組カードにまとまっている放送のキー（「今回だけ非表示」用）
+function swipeWrap(type, key, title, inner, view, air = "") {
   if (view === true) view = "trash"; else if (!view) view = "normal";
   const B = {
+    once: `<button class="a-once" data-act="once"><b>👋</b>今回だけ<br>非表示</button>`,
     regular: `<button class="a-regular" data-act="regular"><b>📌</b>いつも<br>聴いてる</button>`,
     trash: `<button class="a-trash" data-act="trash"><b>🗑</b>ゴミ箱へ</button>`,
     back: `<button class="a-back" data-act="none"><b>↩︎</b>元に戻す</button>`,
     block: `<button class="a-block" data-act="block"><b>⛔</b>二度と<br>表示しない</button>`,
   };
-  const acts = view === "trash" ? B.back + B.block : view === "regular" ? B.back + B.trash : type === "prog" ? B.regular + B.trash : B.trash;
+  const acts = view === "trash" ? B.back + B.block : view === "regular" ? B.back + B.trash : type === "prog" ? B.once + B.regular + B.trash : B.trash;
   const nBtn = (acts.match(/<button/g) || []).length;
   const corner = view === "normal"
-    ? `${type === "prog" ? `<button class="x x2nd" data-act="regular" title="いつも聴いてる">📌</button>` : ""}<button class="x" data-act="trash" title="ゴミ箱へ">✕</button>`
+    ? `${type === "prog" ? `<button class="x x3rd" data-act="once" title="今回だけ非表示">👋</button><button class="x x2nd" data-act="regular" title="いつも聴いてる">📌</button>` : ""}<button class="x" data-act="trash" title="ゴミ箱へ">✕</button>`
     : `<button class="x" data-act="menu" title="操作">⋯</button>`;
-  return `<div class="sw" data-type="${type}" data-key="${esc(key)}" data-title="${esc(title)}" data-open="${nBtn * 92}">
+  return `<div class="sw" data-type="${type}" data-key="${esc(key)}" data-air="${esc(air)}" data-title="${esc(title)}" data-open="${nBtn * 92}">
     <div class="sw-act">${acts}</div>${inner.replace(/^(\s*<div class="card[^"]*">)/, `$1${corner}`)}</div>`;
 }
 let swS = null;
@@ -330,12 +334,14 @@ function closeSw(sw) { sw.classList.remove("open"); sw.querySelector(".card").st
 function doAct(sw, act) {
   const { type, key, title } = sw.dataset;
   if (act === "menu") return sw.classList.contains("open") ? closeSw(sw) : openSw(sw);
-  const keys = key.split("\u0001");
-  const prevs = keys.map((k) => [k, S.prefs?.items?.[type]?.[k]]);
-  if (keys.map((k) => setPref(type, k, act, title)).includes(false)) return closeSw(sw);
-  const msg = { trash: "ゴミ箱に移しました", block: "二度と表示しないようにしました", none: "元に戻しました", regular: "📌「いつも聴いてる」に移しました" }[act];
+  // 「今回だけ非表示」は放送ごとのキー、それ以外は番組名のキー
+  const ptype = act === "once" ? "once" : type;
+  const keys = (act === "once" ? sw.dataset.air : key).split("\u0001").filter(Boolean);
+  const prevs = keys.map((k) => [k, S.prefs?.items?.[ptype]?.[k]]);
+  if (keys.map((k) => setPref(ptype, k, act === "once" ? "hide" : act, title)).includes(false)) return closeSw(sw);
+  const msg = { trash: "ゴミ箱に移しました", block: "二度と表示しないようにしました", none: "元に戻しました", regular: "📌「いつも聴いてる」に移しました", once: "今回の放送だけ非表示にしました（次の放送はまた出ます）" }[act];
   removeCard(sw, act);
-  toast(msg, () => { for (const [k, prev] of prevs) S.prefs.items[type][k] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
+  toast(msg, () => { for (const [k, prev] of prevs) S.prefs.items[ptype][k] = { ...(prev || { s: "none", t: title }), at: Date.now() }; clearTimeout(prefTimer); prefTimer = setTimeout(savePrefs, 800); render(); });
 }
 
 // 一覧を作り直さずに、押したカードだけを縮めて消す（すぐ反応するように）
@@ -638,6 +644,7 @@ function groupPrograms(list, mode = "future") {
   const m = new Map();
   for (const p of list) {
     const ended = p.end && Date.parse(p.end) < now;
+    if (S.prefs?.items?.once?.[airKey(p)]?.s === "hide") continue; // 「今回だけ非表示」にした放送
     if (mode === "future" ? ended : !(ended && p.source === "radiko")) continue;
     const k = coreKey(p.title) || p.id;
     if (!m.has(k)) m.set(k, { keys: new Set([k]), items: [] });
@@ -691,9 +698,26 @@ function groupPrograms(list, mode = "future") {
   return groups;
 }
 // まとめた番組のゴミ箱状態（どれか1つの名前でもゴミ箱・非表示なら、その状態）
+const airKey = (p) => `${titleKey(p.title)}|${p.start || p.url || p.id}`;
+// 「今回」の放送: 代表の放送と、同じ局で次の回が始まるまでのほかの局の放送（遅れネットなど）
+function onceAirs(g) {
+  const all = [g, ...(g.others || [])];
+  const st = Date.parse(g.start || "");
+  if (!st) return [g];
+  const ch = g.stationId || g.channel;
+  const nextSame = all.map((x) => ({ x, t: Date.parse(x.start || "") })).filter(({ x, t }) => (x.stationId || x.channel) === ch && t > st + 3600e3).sort((a, b) => a.t - b.t)[0];
+  const limit = nextSame ? nextSame.t : Infinity;
+  return all.filter((x) => { const t = Date.parse(x.start || ""); return !t || t < limit; });
+}
 function groupState(g) {
   const st = (g.keys || [titleKey(g.title)]).map((k) => prefState("prog", k));
-  return st.includes("block") ? "block" : st.includes("trash") ? "trash" : st.includes("regular") ? "regular" : "none";
+  if (st.includes("block")) return "block";
+  if (st.includes("trash")) return "trash";
+  if (st.includes("regular")) return "regular";
+  // まとまっている放送が全部「今回だけ非表示」なら隠す
+  const air = [g, ...(g.others || [])].map(airKey);
+  if (air.length && air.every((k) => S.prefs?.items?.once?.[k]?.s === "hide")) return "once";
+  return "none";
 }
 
 function viaText(v) {
@@ -799,7 +823,7 @@ function viewRecs() {
     .filter((p) => S.f1 === "all" || p.kind === S.f1);
   const words = qWords();
   if (words.length) list = list.filter((p) => hitQ(p, words));
-  const wrap = (p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), view);
+  const wrap = (p) => swipeWrap("prog", (p.keys || [titleKey(p.title)]).join("\u0001"), p.title, progCard(p), view, onceAirs(p).map(airKey).join("\u0001"));
   let h = chips("when", S.when, [["future", "📅 これから"], ["past", "🕘 タイムフリー（過去7日）"]])
         + chips("f1", S.f1, [["all", "すべて"], ["fav", "★好きな人が出演"], ["discover", "🔗つながり"], ["genre", "🏷ジャンル"], ["mention", "💬名前のみ"]])
         + chips("f2", S.f2, [["all", "全部"], ["radio", "📻ラジオ"], ["tv", "📺テレビ"], ["net", "▶︎配信"], ["regular", `📌定番${cnt("regular") ? " " + cnt("regular") : ""}`], ["saved", `🔖あとで${savedList("prog").length ? " " + savedList("prog").length : ""}`], ["trash", `🗑ゴミ箱${cnt("trash") ? " " + cnt("trash") : ""}`]]);
