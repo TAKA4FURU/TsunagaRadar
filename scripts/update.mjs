@@ -485,6 +485,14 @@ const BANGUMI_STATIONS = [
   [/NHK\s*総合/, "NHK総合（札幌）"], [/Eテレ/, "NHK Eテレ"], [/HBC|北海道放送/, "HBC北海道放送"], [/札幌テレビ|STV/, "STV札幌テレビ"],
   [/HTB|北海道テレビ/, "HTB北海道テレビ"], [/北海道文化放送|UHB/, "UHB北海道文化放送"], [/TVh|テレビ北海道/, "TVhテレビ北海道"],
 ];
+// Gガイドの定型文（サイト案内・「ご利用の地域」の一覧）を説明文から取り除く
+function cleanBangumiText(text) {
+  return String(text)
+    .replace(/[^\s]*番組表\.Gガイド[\s\S]*?(?=ご利用の地域|$)/g, " ")
+    .replace(/ご利用の地域[\s\S]*$/, "")
+    .replace(/Creation Date[\s\S]*?-->/g, " ")
+    .replace(/\s+/g, " ").replace(/\s*[-|｜]\s*$/, "").trim();
+}
 function bangumiTime(text, ymd) {
   const t = String(text).normalize("NFKC");
   let y = +ymd.slice(0, 4), mo = +ymd.slice(4, 6), d = +ymd.slice(6, 8), h1, m1, h2, m2;
@@ -535,11 +543,12 @@ async function fetchBangumi(index, miss) {
       const at = Math.max(0, body.indexOf(title.slice(0, 10)));
       const near = body.slice(at, at + 4000);
       const tm = bangumiTime(near, c.ymd) || bangumiTime(c.text, c.ymd);
-      const st = BANGUMI_STATIONS.find(([re]) => re.test(near.slice(0, 600))) || BANGUMI_STATIONS.find(([re]) => re.test(c.text));
+      const st = BANGUMI_STATIONS.find(([re]) => re.test(near.slice(0, 600))) || BANGUMI_STATIONS.find(([re]) => re.test(c.text))
+        || BANGUMI_STATIONS.find(([re]) => re.test([title, meta("og:title"), meta("og:description")].join(" ")));
       if (!title || !tm) { if (warned++ < 3) note(`  Gガイド詳細を読み取れませんでした（${c.id}）: ${near.slice(0, 120)}`); continue; }
       progs.push({
-        id: "b-" + c.id.split("/").pop(), source: "bangumi", platform: "地上波（北海道）", channel: st ? st[1] : "北海道の地上波",
-        title, start: tm.start, end: tm.end, performers: "", text: [meta("og:description") || meta("description"), near.slice(0, 1500)].join(" "),
+        id: "b-" + c.id.split("/").pop(), source: "bangumi", platform: "地上波（北海道）", channel: st ? st[1] : "局名未確認（北海道の地上波）",
+        title, start: tm.start, end: tm.end, performers: "", text: cleanBangumiText([meta("og:description") || meta("description"), near.slice(0, 1500)].join(" ")),
         url: `https://bangumi.org${c.id}?overwrite_area=10`,
       });
     } catch (e) { note(`Gガイド詳細 取得失敗: ${e.message}`); }
